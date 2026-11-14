@@ -43,6 +43,7 @@ Packaging outputs go to `dist/`. Community packages use the **BotLogik Community
 - Workspace discovery, favorites, terminal sessions, and resumable provider conversations.
 - **Open Terminal**, beneath OpenRouter on the launch screen, opens an interactive shell inside BotLogik in the selected workspace folder. Each new session starts fresh without Apple Terminal session restoration; your normal shell configuration and command history still apply. Use **End Session** to return to the launch choices.
 - File explorer, constrained text editor, image references, and Git status/diffs. Markdown, `.gitignore`, and other supported text files can be opened, edited, saved, and created up to 50 MB (previously 100 KB). Files above that limit show an explicit message; contents are never silently truncated.
+- **Dev Mode** opens a root-level `agent.md`, `agents.md`, or `CLAUDE.md` (case-insensitive, in that priority order) when the editor is empty. Existing open files stay selected; workspaces without an instructions file stay empty.
 - Scheduled Claude/Codex runs and run history.
 - OpenRouter chat with file mentions, tool approvals, and local conversation history.
 

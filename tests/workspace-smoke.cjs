@@ -26,7 +26,9 @@ app.whenReady().then(async () => {
   await click('tab-files');
   assert.notEqual(await run(`getComputedStyle(document.getElementById('file-explorer')).display`),'none');
   assert.equal(await run(`document.getElementById('tab-files').getAttribute('aria-pressed')`),'true');
-  await open('/workspace/one/agent.md');
+  await click('layout-dev');
+  await wait(`document.getElementById('preview-filename').textContent === 'agent.md'`);
+  await click('toggle-agents');
   await wait(`document.querySelector('#monaco-host .view-lines')?.textContent.includes('instructions')`);
   await click('launch-terminal');
   await wait(`document.getElementById('agent-launch-overlay').classList.contains('hidden')`);

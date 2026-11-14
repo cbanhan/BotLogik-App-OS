@@ -2686,6 +2686,7 @@
         workspacePrefs.explorer = true;
         workspacePrefs.layout = 'split';
         switchTab('files');
+        openDevModeInstructions();
       });
       document.getElementById('layout-editor').addEventListener('click', () => setWorkspaceLayout('editor'));
       document.getElementById('toggle-agents').addEventListener('click', () => { workspacePrefs.agents = !workspacePrefs.agents; applyWorkspaceLayout(); });
@@ -3283,6 +3284,16 @@
         }
       }
 
+      function openDevModeInstructions() {
+        if (activeDocument || !activeAgentId || currentFilesAgentId !== activeAgentId) return;
+        if (workspacePrefs.layout !== 'split' || workspacePrefs.agents || !workspacePrefs.explorer || activeTab !== 'files') return;
+        const names = ['agent.md', 'agents.md', 'claude.md'];
+        const file = names.map(name => currentFiles.find(file =>
+          file.kind !== 'directory' && (file.relativePath || file.name).toLowerCase() === name
+        )).find(Boolean);
+        if (file) return selectFile(file);
+      }
+
       async function renderFiles(agentId, { preserveSelection = false } = {}) {
         const agent = agentById(agentId);
         const token = ++filesRenderToken;
@@ -3318,6 +3329,7 @@
           const last = openDocuments.get(documentKey(agentId, lastPath));
           if (last) await selectFile(last.file);
         }
+        await openDevModeInstructions();
       }
 
       async function showFilePreview(file) {
