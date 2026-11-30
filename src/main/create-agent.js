@@ -1,8 +1,11 @@
 import { chmod, cp, lstat, mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { validateToolPresets } from '../shared/tool-presets.js';
+import { playwrightPresetFiles, playwrightInstructions } from './tool-presets.js';
 import { agentNameError } from '../shared/agent-name.js';
 
-export async function createAgentWorkspace(parentPath, rawName, instructionFile = 'agent.md') {
+export async function createAgentWorkspace(parentPath, rawName, instructionFile = 'agent.md', tools = []) {
+  const selectedTools = validateToolPresets(tools);
   if (!['agent.md', 'CLAUDE.md'].includes(instructionFile)) throw new Error('Choose agent.md or CLAUDE.md.');
   const error = agentNameError(rawName);
   if (error) throw new Error(error);
@@ -21,10 +24,17 @@ export async function createAgentWorkspace(parentPath, rawName, instructionFile 
     return { status: 'exists', path };
   }
   try {
-    await writeFile(join(path, instructionFile), `# ${name}\n\nDescribe this agent’s purpose, tasks, and working preferences here.\n`, { encoding: 'utf8', flag: 'wx' });
+    const browser = selectedTools.includes('playwright');
+    const files = browser ? playwrightPresetFiles(instructionFile) : {};
+    for (const [relativePath, content] of Object.entries(files)) {
+      const destination = join(path, relativePath);
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, content, { encoding: 'utf8', flag: 'wx' });
+    }
+    await writeFile(join(path, instructionFile), `# ${name}\n\nDescribe this agent’s purpose, tasks, and working preferences here.\n${browser ? playwrightInstructions : ''}`, { encoding: 'utf8', flag: 'wx' });
   } catch (error) {
     // Never remove a folder here: another process may already have added work.
-    throw new Error(`The folder was created at ${path}, but ${instructionFile} could not be written: ${error.message}`);
+    throw new Error(`The folder was created at ${path}, but workspace setup could not be completed: ${error.message}`);
   }
   return { status: 'created', path };
 }

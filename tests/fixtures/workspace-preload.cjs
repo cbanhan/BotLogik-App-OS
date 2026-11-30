@@ -66,6 +66,7 @@ const modelCatalog = () => ({claude:claudeCatalog,claudeError:claudeCatalogError
 let starts = 0, stops = 0, output, exit, launchFailure = '', earlyExit = false;
 let imageId = 0, insertedImages = [];
 const info = path => ({ kind: 'file', path, name: path.split('/').at(-1), relativePath: path.split('/').at(-1), depth: 0, ext: 'md', size: contents.get(path).length, sizeLabel: `${contents.get(path).length} B`, modifiedMs: stamps.get(path), modifiedLabel: 'just now', previewable: true });
+const createdRequests = [];
 contextBridge.exposeInMainWorld('botlogik', {
  openrouter: openrouterMock,
  chatModels: {
@@ -88,7 +89,8 @@ contextBridge.exposeInMainWorld('botlogik', {
    return {status:'connected', agent, agents};
   },
   chooseParent: async () => '/workspace',
-  create: async name => {
+  create: async (name, instructionFile, tools) => {
+   createdRequests.push({name, instructionFile, tools});
    const path = `/workspace/${name}`;
    if (agents.some(a => a.path === path)) return {status:'exists',path};
    const agent = {id:name,name,path,status:'idle',fileCount:1,isAgentWorkspace:true};
@@ -124,6 +126,7 @@ contextBridge.exposeInMainWorld('botlogik', {
  }
 });
 contextBridge.exposeInMainWorld('workspaceTest', {
+ createdRequests: () => createdRequests,
  modelState: () => ({launches:modelLaunches,prepared:modelPrepared,defaults:modelDefaults()}),
  modelBusy: value => {modelBusy=value;},
  presentation: mode => openrouterMock.presentation(mode),

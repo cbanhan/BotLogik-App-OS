@@ -1,3 +1,4 @@
+import { TOOL_PRESETS } from '../shared/tool-presets.js';
 import { agentNameError } from '../shared/agent-name.js';
 
 export function setupCreateAgent({ onConnected }) {
@@ -10,6 +11,25 @@ export function setupCreateAgent({ onConnected }) {
   const submit = element('submit');
   const connect = element('connect-existing');
   const trigger = document.getElementById('btn-create-agent');
+  const toolInputs = TOOL_PRESETS.map(tool => {
+    const label = document.createElement('label');
+    label.className = 'flex items-start gap-3 rounded-lg border border-white/10 bg-black/20 p-3 cursor-pointer';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = tool.id;
+    input.id = `create-agent-tool-${tool.id}`;
+    input.className = 'mt-1 accent-blue';
+    const copy = document.createElement('span');
+    for (const [text, className] of [[tool.name, 'block text-[13px] text-bright'], [tool.description, 'mt-1 block text-[12px] text-mute'], [tool.note, 'mt-1 block text-[11px] text-mute']]) {
+      const line = document.createElement('span');
+      line.textContent = text;
+      line.className = className;
+      copy.append(line);
+    }
+    label.append(input, copy);
+    element('tools').append(label);
+    return input;
+  });
   let parent = '';
   let existingPath = '';
   let busy = false;
@@ -25,6 +45,7 @@ export function setupCreateAgent({ onConnected }) {
     element('preview').textContent = parent && name ? `${parent.replace(/[\\/]$/, '')}/${name}` : 'Choose a name and location';
     submit.disabled = busy || !parent || Boolean(agentNameError(name)) || Boolean(existingPath);
     choose.disabled = cancel.disabled = nameInput.disabled = instructionFile.disabled = connect.disabled = busy;
+    for (const input of toolInputs) input.disabled = busy;
     connect.classList.toggle('hidden', !existingPath);
     submit.textContent = busy ? 'Please wait…' : 'Create Agent';
   }
@@ -40,6 +61,7 @@ export function setupCreateAgent({ onConnected }) {
     if (busy) return;
     nameInput.value = '';
     instructionFile.value = 'agent.md';
+    for (const input of toolInputs) input.checked = false;
     nameInput.setAttribute('aria-invalid', 'false');
     existingPath = '';
     error(); render();
@@ -97,7 +119,7 @@ export function setupCreateAgent({ onConnected }) {
     event.preventDefault();
     if (submit.disabled) return;
     const name = nameInput.value.trim();
-    finish(() => window.botlogik.agents.create(name, instructionFile.value));
+    finish(() => window.botlogik.agents.create(name, instructionFile.value, toolInputs.filter(input => input.checked).map(input => input.value)));
   });
   connect.addEventListener('click', () => {
     if (existingPath) finish(() => window.botlogik.agents.connectPath(existingPath));

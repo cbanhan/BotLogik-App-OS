@@ -61,3 +61,36 @@ test('unsupported instruction filenames are rejected before creating a workspace
     assert.deepEqual(await readdir(temp), []);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
+
+test('Playwright opt-in configures both hosts and their instruction entry points', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'create-tools-test-'));
+  try {
+    for (const filename of ['agent.md', 'CLAUDE.md']) {
+      const { path } = await createAgentWorkspace(temp, filename, filename, ['playwright']);
+      const config = JSON.parse(await readFile(join(path, '.mcp.json'), 'utf8'));
+      assert.equal(config.mcpServers.playwright.command, 'npx');
+      assert.ok(config.mcpServers.playwright.args.includes('vision,pdf,devtools'));
+      assert.ok(config.mcpServers.playwright.args.includes('@playwright/mcp@0.0.83'));
+      const codex = await readFile(join(path, '.codex/config.toml'), 'utf8');
+      assert.ok(codex.includes(JSON.stringify(config.mcpServers.playwright.args)));
+      assert.match(await readFile(join(path, filename), 'utf8'), /## Tools[\s\S]*Chrome install command/);
+      assert.match(await readFile(join(path, 'AGENTS.md'), 'utf8'), new RegExp(filename));
+      if (filename === 'agent.md') assert.equal(await readFile(join(path, 'CLAUDE.md'), 'utf8'), '@agent.md\n');
+      assert.match(await readFile(join(path, 'tools/browser/.gitignore'), 'utf8'), /\.profile\//);
+    }
+    const plain = await createAgentWorkspace(temp, 'Plain');
+    assert.deepEqual(await readdir(plain.path), ['agent.md']);
+    assert.equal((await createAgentWorkspace(temp, 'Plain', 'agent.md', ['playwright'])).status, 'exists');
+    assert.deepEqual(await readdir(plain.path), ['agent.md']);
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});
+
+test('invalid tool selections fail before creating any files', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'create-tools-test-'));
+  try {
+    for (const tools of [null, 'playwright', {}, ['unknown'], ['../escape'], [42]]) {
+      await assert.rejects(createAgentWorkspace(temp, 'Invalid', 'agent.md', tools), /supported tool presets/);
+    }
+    assert.deepEqual(await readdir(temp), []);
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});

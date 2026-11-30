@@ -1955,14 +1955,14 @@ ipcMain.handle('agents:choose-parent', async event => {
   newAgentParents.set(event.sender.id, parentPath);
   return parentPath;
 });
-ipcMain.handle('agents:create', async (event, name, instructionFile = 'agent.md') => {
+ipcMain.handle('agents:create', async (event, name, instructionFile = 'agent.md', tools = []) => {
   const senderId = event.sender.id;
   const parentPath = newAgentParents.get(senderId);
   if (!parentPath) throw new Error('Choose a location for your new agent first.');
   if (creatingAgents.has(senderId)) throw new Error('An agent is already being created.');
   creatingAgents.add(senderId);
   try {
-    const result = await createAgentWorkspace(parentPath, name, instructionFile);
+    const result = await createAgentWorkspace(parentPath, name, instructionFile, tools);
     if (result.status === 'exists') return result;
     try {
       const connected = await connectAgentPath(result.path, { force: true });

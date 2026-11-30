@@ -214,6 +214,7 @@ app.whenReady().then(async () => {
 
   // Creation validates names, preserves existing folders, and opens the resulting workspace.
   await click('btn-create-agent');
+  assert.equal(await run(`document.getElementById('create-agent-tool-playwright').checked`),false);
   const nameAgent = value => run(`document.getElementById('create-agent-name').value=${JSON.stringify(value)};document.getElementById('create-agent-name').dispatchEvent(new Event('input'))`);
   assert.equal(await run(`document.getElementById('create-agent-submit').disabled`),true);
   await click('create-agent-location');
@@ -227,6 +228,8 @@ app.whenReady().then(async () => {
   await click('create-agent-connect-existing');
   await wait(`document.getElementById('create-agent-modal').classList.contains('hidden')`);
   await click('btn-create-agent');
+  assert.equal(await run(`document.getElementById('create-agent-tool-playwright').checked`),false);
+  await click('create-agent-tool-playwright');
   await nameAgent('Research');
   assert.equal(await run(`document.getElementById('create-agent-preview').textContent`),'/workspace/Research');
   await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
@@ -234,6 +237,10 @@ app.whenReady().then(async () => {
   await click('create-agent-submit');
   await wait(`document.getElementById('create-agent-modal').classList.contains('hidden')`);
   await wait(`!!document.querySelector('[data-path="/workspace/Research/agent.md"]')`);
+  assert.deepEqual(await run(`workspaceTest.createdRequests()`), [{name:'one',instructionFile:'agent.md',tools:[]},{name:'Research',instructionFile:'agent.md',tools:['playwright']}]);
+  await click('btn-create-agent');
+  assert.equal(await run(`document.getElementById('create-agent-tool-playwright').checked`),false);
+  await click('create-agent-cancel');
   assert.equal(await run(`document.getElementById('agent-launch-overlay').classList.contains('hidden')`),false);
   await click('active-cron-button');
   await run(`document.getElementById('cron-provider').value='codex';document.getElementById('cron-provider').dispatchEvent(new Event('change'));document.getElementById('cron-model').value='test-codex';document.getElementById('cron-start-message').value='Scheduled task'`);
@@ -283,6 +290,10 @@ app.whenReady().then(async () => {
   await click('btn-settings');
   await run(`document.querySelector('[data-ignore-remove="agent.md"]').click()`);
   await wait(`!!document.querySelector('[data-path="/workspace/Research/agent.md"]')`);
+  assert.deepEqual(await run(`workspaceTest.createdRequests()`), [{name:'one',instructionFile:'agent.md',tools:[]},{name:'Research',instructionFile:'agent.md',tools:['playwright']}]);
+  await click('btn-create-agent');
+  assert.equal(await run(`document.getElementById('create-agent-tool-playwright').checked`),false);
+  await click('create-agent-cancel');
   await click('settings-modal-close');
   await run(`document.querySelector('[data-agent-id="Research"] .duplicate-btn').click()`);
   await wait(`!!document.querySelector('[data-agent-id="Research-copy"]')`);

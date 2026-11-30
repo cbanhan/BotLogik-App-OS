@@ -601,7 +601,7 @@
     </div>
 
     <div id="create-agent-modal" role="dialog" aria-modal="true" aria-labelledby="create-agent-title" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/70 backdrop-blur-sm px-6">
-      <form id="create-agent-form" class="w-full max-w-lg rounded-2xl border border-white/[.14] bg-[#1e2024]/95 p-5 shadow-2xl">
+      <form id="create-agent-form" class="max-h-[90vh] overflow-y-auto w-full max-w-lg rounded-2xl border border-white/[.14] bg-[#1e2024]/95 p-5 shadow-2xl">
         <div class="flex items-center gap-3">
           <span class="grid h-9 w-9 place-items-center rounded bg-blue/10 text-blue"><i data-lucide="folder-plus" class="h-4 w-4"></i></span>
           <div><h3 id="create-agent-title" class="text-[15px] font-semibold text-bright">Create New Agent</h3><p class="mt-0.5 text-[12px] text-mute">Start with a new workspace and an instructions file.</p></div>
@@ -613,6 +613,11 @@
           <option value="agent.md" selected>Agent (agent.md)</option>
           <option value="CLAUDE.md">Claude (CLAUDE.md)</option>
         </select>
+        <fieldset class="mt-4">
+          <legend class="text-[12px] text-mute">Tools <span class="text-mute/60">(optional)</span></legend>
+          <p class="mt-1 text-[11px] text-mute/70">Choose tools to preconfigure for this agent. None are selected by default.</p>
+          <div id="create-agent-tools" class="mt-2 space-y-2"></div>
+        </fieldset>
         <div class="mt-4 flex items-center justify-between gap-3">
           <span class="text-[12px] text-mute">Create inside</span>
           <button id="create-agent-location" type="button" class="rounded border border-white/10 px-3 py-1.5 text-[12px] text-text hover:bg-white/[.05]">Choose location…</button>

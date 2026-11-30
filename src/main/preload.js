@@ -49,7 +49,7 @@ contextBridge.exposeInMainWorld('botlogik', {
     scan: () => ipcRenderer.invoke('agents:scan'),
     connect: () => ipcRenderer.invoke('agents:connect'),
     chooseParent: () => ipcRenderer.invoke('agents:choose-parent'),
-    create: (name, instructionFile) => ipcRenderer.invoke('agents:create', name, instructionFile),
+    create: (name, instructionFile, tools) => ipcRenderer.invoke('agents:create', name, instructionFile, tools),
     connectPath: (agentPath) => ipcRenderer.invoke('agents:connect-path', agentPath),
     remove: (agentPath) => ipcRenderer.invoke('agents:remove', agentPath),
     reorder: (section, orderedIds) => ipcRenderer.invoke('agents:reorder', section, orderedIds),
