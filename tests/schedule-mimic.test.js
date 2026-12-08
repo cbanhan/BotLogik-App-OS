@@ -7,16 +7,17 @@ const button = () => ({disabled:false, classList:{toggle(){}}});
 test('all scheduler mimic controls use their own agent and disable missing or busy schedules', () => {
   const hint = {};
   const context = vm.createContext({
+    cronSummaryMimicButton:button(), activeAgentId:'console',
     scheduleMimicButton:button(), cronMimicButton:button(), scheduledRunsMimicButton:button(),
     activeScheduleAgentId:'page', pendingCronAgentId:'modal',
     scheduledRunsModal:{dataset:{agentId:'history'}},
-    cronSchedulesByAgent:new Map(['page','modal','history'].map(id=>[id,{}])),
+    cronSchedulesByAgent:new Map(['console','page','modal','history'].map(id=>[id,{}])),
     mimicPendingAgents:new Set(), runtimeStatusByAgent:new Map(),
     hasActiveScheduledRun:()=>false, document:{getElementById:()=>hint}
   });
   vm.runInContext(source.slice(source.indexOf('      function renderMimicButtons()'),source.indexOf('      function renderScheduleView(')),context);
   context.renderMimicButtons();
-  for (const key of ['scheduleMimicButton','cronMimicButton','scheduledRunsMimicButton']) assert.equal(context[key].disabled,false);
+  for (const key of ['cronSummaryMimicButton','scheduleMimicButton','cronMimicButton','scheduledRunsMimicButton']) assert.equal(context[key].disabled,false);
   context.mimicPendingAgents.add('modal'); context.renderMimicButtons();
   assert.equal(context.cronMimicButton.disabled,true);
   assert.equal(context.scheduleMimicButton.disabled,false);

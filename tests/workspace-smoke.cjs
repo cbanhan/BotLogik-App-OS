@@ -39,6 +39,13 @@ app.whenReady().then(async () => {
   await click('launch-claude');
   await wait(`document.getElementById('agent-launch-overlay').classList.contains('hidden')`);
   await run(`workspaceTest.output(); window.originalTerminal=document.querySelector('#terminal-host .xterm')`);
+  await run(`document.querySelector('[data-path="/workspace/one/notes.md"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:200,clientY:200}))`);
+  assert.equal(await run(`document.getElementById('context-add-path-chat').disabled`),false);
+  assert.equal(await run(`document.getElementById('context-copy-path').nextElementSibling.id`),'context-add-path-chat');
+  await click('context-add-path-chat');
+  await wait(`workspaceTest.insertedPaths().length === 1`);
+  assert.equal(await run(`workspaceTest.insertedPaths()[0].path`),'/workspace/one/notes.md');
+  assert.equal(await run(`document.getElementById('file-context-menu').classList.contains('hidden')`),true);
   // Appearance changes apply immediately without restarting the conversation.
   await click('btn-settings');
   assert.equal(await run(`document.getElementById('settings-chat-contrast').value`),'charcoal');

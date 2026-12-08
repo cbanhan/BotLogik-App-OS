@@ -1,4 +1,5 @@
 export function toolWorkingLabel(name) {
+  if (name === 'show_files') return 'Showing code…';
   if (name === 'run_command') return 'Running commands…';
   if (['read_file', 'list_files', 'search_files'].includes(name)) return 'Reading files…';
   return 'Working…';

@@ -96,19 +96,22 @@ export function setupImageAttachments({ currentAgent, running, showTerminal, foc
       await stage({ images }, agent);
     } catch (error) { message(error); }
   }
-  document.getElementById('insert-path').addEventListener('click', async () => {
+  async function insertPath(path) {
     const agent = currentAgent();
     if (!agent || !running(agent.id) || pathPending) return;
     pathPending = true; render();
     try {
-      const result = await window.botlogik.references.pickAndInsert(agent.id);
+      const result = path === undefined
+        ? await window.botlogik.references.pickAndInsert(agent.id)
+        : await window.botlogik.references.insertPath(agent.id, path);
       if (result.canceled) return;
       onInserted(agent.id, result.text);
       if (currentAgent()?.id === agent.id) { showTerminal(); focusTerminal(); }
       toast('Path added. Write your instructions, then press Enter.');
     } catch (error) { message(error); }
     finally { pathPending = false; render(); }
-  });
+  }
+  document.getElementById('insert-path').addEventListener('click', () => insertPath());
   document.getElementById('attach-images').addEventListener('click', () => stage({ source: 'picker' }));
   document.getElementById('images-paste').addEventListener('click', () => stage({ source: 'clipboard' }));
   insert.addEventListener('click', async () => {
@@ -153,5 +156,5 @@ export function setupImageAttachments({ currentAgent, running, showTerminal, foc
     document.getElementById('agent-launch-overlay').style.bottom = `${tray.classList.contains('hidden') ? 0 : tray.offsetHeight}px`;
     fit();
   }).observe(tray);
-  return { render, addPath: path => stage({ images: [{ path }] }) };
+  return { render, insertPath, addPath: path => stage({ images: [{ path }] }) };
 }

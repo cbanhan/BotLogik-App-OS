@@ -270,3 +270,19 @@ test('tool tracing observes real execution and approval without recording prompt
   assert.ok(traces.every(e => e.id === chat.id));
   assert.ok(!JSON.stringify(traces).includes('private user request'));
 });
+
+test('app navigation receives the owning window and returns its confirmed result to OpenRouter', async t => {
+  const calls = [];
+  const f = await fixture(t, { executeTool: async (root, name, args, options) => {
+    calls.push({ root, name, args, owner: options.owner, aborted: options.signal.aborted });
+    return { opened: args.files, focused: args.files[0].path };
+  } });
+  const args = { files: [{ path: 'example.js', ranges: [{ startLine: 33, endLine: 35 }] }] };
+  f.replies.push(completion(null, [tool('show_files', args)]), completion('The code is open.'));
+  const chat = await f.router.create(f.root, MODEL.id);
+  await f.router.send(f.root, 42, { id: chat.id, text: 'Show the implementation' });
+  assert.deepEqual(calls, [{ root: f.root, name: 'show_files', args, owner: 42, aborted: false }]);
+  const request = JSON.parse(f.requests.at(-1).init.body);
+  assert.equal(JSON.parse(request.messages.at(-1).content).focused, 'example.js');
+  assert.ok(request.tools.some(tool => tool.function.name === 'show_files'));
+});

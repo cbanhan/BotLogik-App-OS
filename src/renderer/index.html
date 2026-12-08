@@ -235,7 +235,8 @@
                     <div class="ml-auto flex shrink-0 items-center gap-1.5">
                       <button id="env-reveal-btn" class="hidden rounded border border-lime/30 px-2.5 py-1 text-[12px] font-medium text-lime hover:bg-lime/10">Reveal</button>
                       <button id="file-starter-btn" class="hidden rounded border border-white/10 px-2.5 py-1 text-[12px] text-mute hover:bg-white/[.05] hover:text-text">Set starter</button>
-                      <button id="file-save-btn" class="hidden rounded bg-blue/90 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-blue">Save</button>
+                      <button id="clear-ai-highlights" class="hidden rounded border border-white/10 px-2 py-1 text-[12px] text-mute">Clear highlights</button>
+                  <button id="file-save-btn" class="hidden rounded bg-blue/90 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-blue">Save</button>
                       <button id="file-cancel-btn" class="hidden rounded border border-white/10 px-2.5 py-1 text-[12px] text-mute hover:bg-white/[.05] hover:text-text">Cancel</button>
                     </div>
                   </div>
@@ -351,6 +352,7 @@
                       <i data-lucide="chevron-right" class="h-4 w-4 shrink-0 text-text/65"></i>
                     </button>
                     <div id="cron-summary-actions" class="hidden shrink-0 flex-wrap items-center gap-2">
+                      <button id="cron-summary-mimic-btn" class="whitespace-nowrap rounded border border-blue/30 px-2.5 py-1 text-[12px] text-blue/80 hover:bg-blue/[.08] hover:text-blue">Mimic Scheduled Run</button>
                       <button id="cron-summary-toggle-btn" class="rounded border border-white/10 px-2.5 py-1 text-[12px] text-mute hover:bg-white/[.05] hover:text-text">Pause</button>
                       <button id="cron-summary-stop-btn" class="hidden rounded border border-rose/30 px-2.5 py-1 text-[12px] text-rose/80 hover:bg-rose/[.08] hover:text-rose">Stop current run</button>
                       <button id="cron-summary-delete-btn" class="rounded border border-white/10 px-2.5 py-1 text-[12px] text-mute hover:bg-white/[.05] hover:text-rose">Delete</button>
@@ -374,6 +376,10 @@
                       <i data-lucide="messages-square" class="h-3 w-3 text-blue/40"></i>
                       Resumable Chats
                     </h3>
+                    <div class="mb-3 px-3">
+                      <button id="continue-last-chat" disabled class="rounded border border-blue/30 px-3 py-1.5 text-[12px] text-blue hover:bg-blue/10 disabled:cursor-not-allowed disabled:opacity-40">Continue last chat</button>
+                      <p id="continue-last-chat-detail" class="mt-1.5 text-[11px] text-mute/60"></p>
+                    </div>
                     <div id="agent-chats" class="space-y-0.5"></div>
                     <button id="agent-chats-more" aria-expanded="false" class="hidden mt-2 px-1 text-[12px] text-mute/50 hover:text-mute/80"></button>
                   </section>
@@ -475,6 +481,9 @@
       <button id="context-copy-path" class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-mute hover:bg-white/[.06] hover:text-text">
         <i data-lucide="copy" class="h-4 w-4"></i>
         <span>Copy Path</span>
+      </button>
+      <button id="context-add-path-chat" class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-mute hover:bg-white/[.06] hover:text-text disabled:opacity-40 disabled:cursor-not-allowed">
+        <i data-lucide="message-square-plus" class="h-4 w-4"></i><span>Add Path to Chat</span>
       </button>
       <button id="context-ignore" class="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-mute hover:bg-white/[.06] hover:text-text" title="Hide this name across all workspaces. Manage in Settings → Global File Ignores.">
         <i data-lucide="eye-off" class="h-4 w-4"></i><span>Add to Global Ignores</span>
@@ -936,6 +945,9 @@
       let agents = [];
       let recentSessions = [];
       let historyLoading = null;
+      let historyRefreshRequested = false;
+      let lastChatsByAgent = {};
+      let historyStorageError = '';
       let resumingConversation = false;
       let homeShowAllChats = false;
       let agentShowAllChats = false;
@@ -1066,6 +1078,7 @@
       const cronSummaryTitle = document.getElementById('cron-summary-title');
       const cronSummaryDetail = document.getElementById('cron-summary-detail');
       const cronSummaryActions = document.getElementById('cron-summary-actions');
+      const cronSummaryMimicButton = document.getElementById('cron-summary-mimic-btn');
       const cronSummaryToggleButton = document.getElementById('cron-summary-toggle-btn');
       const cronSummaryStopButton = document.getElementById('cron-summary-stop-btn');
       const cronSummaryDeleteButton = document.getElementById('cron-summary-delete-btn');
@@ -1144,6 +1157,7 @@
       const contextNewFolder = document.getElementById('context-new-folder');
       const contextCopyDivider = document.getElementById('context-copy-divider');
       const contextOpenTerminal = document.getElementById('context-open-terminal');
+      const contextAddPathChat = document.getElementById('context-add-path-chat');
       const contextCopyPath = document.getElementById('context-copy-path');
       const contextSetStarterFile = document.getElementById('context-set-starter-file');
       const contextMoveEntry = document.getElementById('context-move-entry');
@@ -1172,6 +1186,7 @@
       const deleteEntryConfirm = document.getElementById('delete-entry-confirm');
 
       let activeAgentId = null;
+      let workspaceNavigationEpoch = 0;
       let activeScheduleAgentId = null;
       let activeTerminalSessionId = null;
       let pendingRemoveAgent = null;
@@ -1971,6 +1986,7 @@
 
       function renderMimicButtons() {
         for (const [button, agentId] of [
+          [cronSummaryMimicButton, activeAgentId],
           [scheduleMimicButton, activeScheduleAgentId],
           [cronMimicButton, pendingCronAgentId],
           [scheduledRunsMimicButton, scheduledRunsModal.dataset.agentId]
@@ -2055,6 +2071,7 @@
         cronSummaryActions.classList.remove('hidden');
         cronSummaryActions.classList.add('flex');
         cronSummaryToggleButton.textContent = schedule.enabled === false ? 'Resume' : 'Pause';
+        renderMimicButtons();
         cronSummaryStopButton.classList.toggle('hidden', !activeRun);
         activeCronButton?.classList.toggle('text-blue', schedule.enabled !== false);
       }
@@ -2944,6 +2961,9 @@
         contextNewFolder.classList.toggle('hidden', !canCreate);
         contextCopyDivider.classList.toggle('hidden', !canCreate || !hasTarget);
         contextCopyPath.classList.toggle('hidden', !hasTarget);
+        contextAddPathChat.classList.toggle('hidden', !hasTarget);
+        contextAddPathChat.disabled = !hasManagedRunningAgent(agent.id) || hasActiveScheduledRun(agent.id) || Boolean(openRouterChat?.isOpen(agent.id));
+        contextAddPathChat.title = contextAddPathChat.disabled ? 'Start a manual Claude or Codex chat to add a path.' : 'Paste this path into the active chat without sending.';
         document.getElementById('context-ignore').classList.toggle('hidden', !hasTarget);
         document.getElementById('context-attach-image').classList.toggle('hidden', !target || target.kind !== 'file' || !/\.(png|jpe?g|webp)$/i.test(target.path));
         const canSetStarter = isStarterEligibleFile(target);
@@ -2969,6 +2989,7 @@
       }
 
       function updateFileActionState() {
+        document.getElementById('clear-ai-highlights').classList.toggle('hidden', !activeDocument?.aiHighlights?.length);
         openRouterChat?.refreshMentions();
         previewDirty?.classList.toggle('hidden', !selectedFileDirty);
         const canReveal = Boolean(selectedFile?.secretEnv);
@@ -2986,6 +3007,11 @@
         renderEditorTabs();
         renderFileConflict();
       }
+
+      document.getElementById('clear-ai-highlights').addEventListener('click', () => {
+        if (activeDocument?.model) activeDocument.aiHighlights = activeDocument.model.deltaDecorations(activeDocument.aiHighlights || [], []);
+        updateFileActionState();
+      });
 
       function disposeFileEditor() {
         detachDocument();
@@ -3029,6 +3055,7 @@
         doc.conflict = null;
         doc.model = monaco.editor.createModel(doc.base, languageForFile(file));
         doc.model.onDidChangeContent(() => {
+          if (doc.aiHighlights?.length) doc.aiHighlights = doc.model.deltaDecorations(doc.aiHighlights, []);
           doc.dirty = doc.editable && doc.model.getValue() !== doc.base;
           if (activeDocument === doc) { syncDocumentGlobals(); updateFileActionState(); }
           else renderEditorTabs();
@@ -3116,6 +3143,69 @@
         }
         renderEditorTabs();
       }
+
+      let appNavigationId = null;
+      window.botlogik?.appControl?.onCancel?.(({ id }) => { if (appNavigationId === id) appNavigationId = null; });
+      window.botlogik?.appControl?.onShowFiles?.(async request => {
+        const opened = [];
+        const epoch = workspaceNavigationEpoch;
+        const assertCurrent = () => {
+          if (appNavigationId !== request.id || Date.now() >= request.expiresAt || activeAgentId !== request.agentId || workspaceNavigationEpoch !== epoch || viewChat.classList.contains('hidden')) throw new Error('Select this assistant’s workspace and ask again. Navigation was stopped.');
+        };
+        try {
+          if (appNavigationId) throw new Error('Another editor navigation is in progress.');
+          appNavigationId = request.id;
+          assertCurrent();
+          const agent = agentById(request.agentId);
+          const files = await window.botlogik.files.list(agent.path);
+          assertCurrent();
+          // Read everything before navigating. Recheck drafts after each asynchronous read.
+          const prepared = [];
+          for (const item of request.files) {
+            const result = await window.botlogik.files.read(agent.path, item.file.path);
+            assertCurrent();
+            if (!result?.ok) throw new Error(`Cannot open ${item.path}.`);
+            if (item.ranges.some(range => range.endLine > result.content.split(/\r\n|\r|\n/).length)) throw new Error(`Line numbers changed in ${item.path}. Read the file again.`);
+            prepared.push({ ...item, result });
+          }
+          for (const item of prepared) {
+            const doc = openDocuments.get(documentKey(request.agentId, item.file.path));
+            if (doc?.saving || (item.ranges.length && (doc?.dirty || doc?.conflict))) throw new Error(`Resolve unsaved edits or disk conflicts in ${item.path} before highlighting disk line numbers.`);
+          }
+          currentFiles = files;
+          currentFilesAgentId = request.agentId;
+          if (workspacePrefs.layout === 'agent') setWorkspaceLayout('split');
+          switchTab('files');
+          // Reverse order leaves the first requested file selected.
+          for (const item of [...prepared].reverse()) {
+            assertCurrent();
+            const doc = openDocuments.get(documentKey(request.agentId, item.file.path));
+            if (doc?.saving || (item.ranges.length && (doc?.dirty || doc?.conflict))) throw new Error(`Resolve unsaved edits in ${item.path} first.`);
+            for (const folder of currentFiles.filter(file => file.kind === 'directory' && item.file.path.startsWith(file.path + '/'))) expandedFolders.add(folder.path);
+            await selectFile(item.file);
+            assertCurrent();
+            const current = activeDocument;
+            if (current?.file.path !== item.file.path || !current.model) throw new Error(`Could not display ${item.path}.`);
+            if (!current.dirty && !current.saving && current.base !== item.result.content) applyDiskVersion(current, item.result);
+            if (item.ranges.length && (current.dirty || current.saving || current.conflict)) throw new Error(`Resolve unsaved edits in ${item.path} first.`);
+            current.aiHighlights = current.model.deltaDecorations(current.aiHighlights || [], item.ranges.map(range => ({
+              range: new monaco.Range(range.startLine, 1, range.endLine, 1),
+              options: { isWholeLine: true, className: 'ai-code-highlight', linesDecorationsClassName: 'ai-code-highlight-gutter', hoverMessage: { value: 'Code highlighted by the assistant' } }
+            })));
+            if (item.ranges.length) {
+              const range = item.ranges[0];
+              monacoEditor.setPosition({ lineNumber: range.startLine, column: 1 });
+              monacoEditor.revealLinesInCenter(range.startLine, range.endLine);
+              current.viewState = monacoEditor.saveViewState();
+            }
+            opened.unshift({ path: item.path, ranges: item.ranges, localDraft: current.dirty });
+          }
+          updateFileActionState();
+          window.botlogik.appControl.result({ id: request.id, result: { opened, focused: request.files[0].path } });
+        } catch (error) {
+          window.botlogik.appControl.result({ id: request.id, error: `${error.message}${opened.length ? ' Some requested tabs were already opened.' : ''}` });
+        } finally { if (appNavigationId === request.id) appNavigationId = null; }
+      });
 
       async function selectFile(file) {
         if (!file || !activeAgentId) return;
@@ -3905,6 +3995,11 @@
         hideFileContextMenu();
         launchWorkspaceTerminal(agent, path);
       });
+      contextAddPathChat.addEventListener('click', () => {
+        const path = contextMenuTarget?.path;
+        hideFileContextMenu();
+        if (path) imageAttachments?.insertPath(path);
+      });
       contextCopyPath.addEventListener('click', () => {
         const path = contextMenuTarget?.path;
         hideFileContextMenu();
@@ -4204,6 +4299,7 @@
           document.getElementById('agent-chats-section').scrollTop = 0;
         }
         activeAgentId = agent.id;
+        workspaceNavigationEpoch++;
         renderEditorTabs();
         if (!activeDocument && currentFilesAgentId === agent.id) {
           const cached = openDocuments.get(documentKey(agent.id, lastDocumentByAgent.get(agent.id)));
@@ -4246,6 +4342,7 @@
         if (activeScheduleAgentId !== agent.id && !confirmRuntimeDiscardIfDirty()) return;
 
         activeAgentId = null;
+        workspaceNavigationEpoch++;
         activeScheduleAgentId = agent.id;
         activeTerminalSessionId = null;
         resetRuntimeEditorState();
@@ -5086,6 +5183,7 @@
       function showNewRun() {
         if (!confirmRuntimeDiscardIfDirty()) return;
         activeAgentId = null;
+        workspaceNavigationEpoch++;
         activeScheduleAgentId = null;
         activeTerminalSessionId = null;
         resetRuntimeEditorState();
@@ -5215,14 +5313,28 @@
       }
 
       async function refreshConversationHistory() {
-        if (!window.botlogik?.sessions?.list) return;
+        if (!window.botlogik?.sessions?.list && !window.botlogik?.sessions?.history) return;
+        historyRefreshRequested = true;
         if (historyLoading) return historyLoading;
-        historyLoading = window.botlogik.sessions.list().then(sessions => {
-          recentSessions = Array.isArray(sessions) ? sessions : [];
-          renderRecentSessions();
-        }).catch(error => {
+        historyLoading = (async () => {
+          do {
+            historyRefreshRequested = false;
+            const snapshot = window.botlogik.sessions.history
+              ? await window.botlogik.sessions.history()
+              : { sessions: await window.botlogik.sessions.list(), lastChats: {} };
+            // A refresh requested during the scan must observe a new snapshot.
+            if (historyRefreshRequested) continue;
+            recentSessions = Array.isArray(snapshot.sessions) ? snapshot.sessions : [];
+            lastChatsByAgent = snapshot.lastChats || {};
+            historyStorageError = snapshot.storageError || '';
+            renderRecentSessions();
+          } while (historyRefreshRequested);
+        })().catch(error => {
           console.warn('Failed to load conversation history', error);
-          showToast('Could not refresh conversation history');
+          lastChatsByAgent = {};
+          historyStorageError = 'Could not refresh conversation history.';
+          renderAgentRecentSessions();
+          showToast(historyStorageError);
         }).finally(() => { historyLoading = null; });
         return historyLoading;
       }
@@ -5246,7 +5358,25 @@
       }
 
       function renderAgentRecentSessions() {
-        if (activeAgentId) renderConversationList('agent', activeAgentId, agentShowAllChats);
+        if (activeAgentId) {
+          renderContinueLastChat();
+          renderConversationList('agent', activeAgentId, agentShowAllChats);
+        }
+      }
+
+      function renderContinueLastChat() {
+        const button = document.getElementById('continue-last-chat');
+        const detail = document.getElementById('continue-last-chat-detail');
+        const last = lastChatsByAgent[activeAgentId];
+        const session = last?.status === 'ready' && recentSessions.find(item => item.agentId === activeAgentId
+          && item.provider === last.provider && item.conversationId === last.conversationId);
+        button.disabled = !session;
+        button.textContent = session ? `Continue last chat · ${session.provider === 'codex' ? 'Codex' : 'Claude'}` : 'Continue last chat';
+        button.onclick = session ? () => resumeConversation(session) : null;
+        detail.textContent = historyStorageError || (session ? session.title : last?.status === 'unconfirmed'
+          ? 'The assistant did not report a conversation ID. Choose a saved chat below.'
+          : last?.status === 'unavailable' ? 'The last chat is not available in saved history. Choose a saved chat below.'
+          : 'Choose a saved chat below. Last-chat tracking starts with your next session.');
       }
 
       function renderConversationList(scope, agentId, showAll) {
@@ -5256,7 +5386,7 @@
         const inScope = entry => agentById(entry.agentId) && (!agentId || entry.agentId === agentId);
         const newestFirst = (a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0);
         const chats = recentSessions.filter(session => session.conversationId && !automatedIds.has(conversationKey(session)))
-          .map(session => ({ ...session, timestamp: session.updatedAt })).filter(inScope).sort(newestFirst);
+          .map(session => ({ ...session, timestamp: session.lastUsedAt || session.updatedAt })).filter(inScope).sort(newestFirst);
         const automated = runs.map(run => ({
           agentId: run.agentId, title: run.messagePreview || run.scheduleLabel || 'Scheduled run',
           timestamp: run.startedAt, provider: run.provider || 'claude', run
@@ -5383,6 +5513,10 @@
         switchTab('files');
       });
       setupCronButton.addEventListener('click', () => showCronModal(activeAgentId));
+      cronSummaryMimicButton.addEventListener('click', event => {
+        event.stopPropagation();
+        mimicScheduledRun(activeAgentId);
+      });
       cronSummaryToggleButton.addEventListener('click', event => toggleCronEnabled(activeAgentId, event));
       cronSummaryStopButton.addEventListener('click', event => {
         event.stopPropagation();
@@ -5541,7 +5675,7 @@
         if (!window.botlogik?.agents?.scan) return;
 
         try {
-          recentSessions = await window.botlogik?.sessions?.list?.() || [];
+          await refreshConversationHistory();
         } catch {}
 
         try {

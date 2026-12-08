@@ -2,6 +2,19 @@ import { clipboard, contextBridge, ipcRenderer, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('botlogik', {
   platform: process.platform,
+  appControl: {
+    onShowFiles: callback => {
+      const listener = (_event, request) => callback(request);
+      ipcRenderer.on('app-control:show-files', listener);
+      return () => ipcRenderer.removeListener('app-control:show-files', listener);
+    },
+    onCancel: callback => {
+      const listener = (_event, request) => callback(request);
+      ipcRenderer.on('app-control:cancel', listener);
+      return () => ipcRenderer.removeListener('app-control:cancel', listener);
+    },
+    result: result => ipcRenderer.send('app-control:result', result)
+  },
   chatModels: {
     get: request => ipcRenderer.invoke('chat-models:get', request),
     catalog: request => ipcRenderer.invoke('chat-models:catalog', request),
@@ -82,6 +95,7 @@ contextBridge.exposeInMainWorld('botlogik', {
     delete: (agentPath, targetPath) => ipcRenderer.invoke('files:delete', agentPath, targetPath)
   },
   references: {
+    insertPath: (agentId, path) => ipcRenderer.invoke('references:insert-path', { agentId, path }),
     pickAndInsert: (agentId) => ipcRenderer.invoke('references:pick-and-insert', agentId)
   },
   images: {
@@ -103,6 +117,7 @@ contextBridge.exposeInMainWorld('botlogik', {
     track: (agentId, agentName, branch) => ipcRenderer.invoke('usage:track', { agentId, agentName, branch })
   },
   sessions: {
+    history: () => ipcRenderer.invoke('sessions:history'),
     list: () => ipcRenderer.invoke('sessions:list')
   },
   starterFiles: {

@@ -60,6 +60,8 @@ const agents = ['one', 'two'].map(id => ({ id, name: `Workspace ${id}`, path: `/
 const contents = new Map(agents.flatMap(a => [[`${a.path}/agent.md`, '# Agent instructions\n'], [`${a.path}/notes.md`, '# Notes\n']]));
 const stamps = new Map([...contents.keys()].map(path => [path, 1]));
 let shellLaunches = [];
+let historySnapshot = { sessions: [], lastChats: {} }, historyAfterStop = null;
+const historyLaunches = [];
 let modelSession = null, modelLaunches = [], modelPrepared = [], modelBusy = false;
 const modelDefaults = () => JSON.parse(sessionStorage.getItem('test.modelDefaults') || '{}');
 const modelCatalog = () => ({claude:claudeCatalog,claudeError:claudeCatalogError,codex:[{id:'test-codex',label:'GPT Test 5.5',efforts:['low','medium','high','xhigh']}]});
@@ -67,8 +69,12 @@ let starts = 0, stops = 0, output, exit, launchFailure = '', earlyExit = false;
 let imageId = 0, insertedImages = [];
 const info = path => ({ kind: 'file', path, name: path.split('/').at(-1), relativePath: path.split('/').at(-1), depth: 0, ext: 'md', size: contents.get(path).length, sizeLabel: `${contents.get(path).length} B`, modifiedMs: stamps.get(path), modifiedLabel: 'just now', previewable: true });
 const createdRequests = [];
+let showFilesListener, cancelFilesListener;
+const navigationResults = [];
+const insertedPaths = [];
 contextBridge.exposeInMainWorld('botlogik', {
  openrouter: openrouterMock,
+ appControl: { onShowFiles: callback => { showFilesListener = callback; }, onCancel: callback => { cancelFilesListener = callback; }, result: result => navigationResults.push(result) },
  chatModels: {
   get: async r => ({defaults:modelDefaults()[r.cwd] || {},session:modelSession?.agentId===r.agentId?modelSession:null}),
   catalog: async () => modelCatalog(),
@@ -106,7 +112,8 @@ contextBridge.exposeInMainWorld('botlogik', {
   release: async () => {}, pathForFile: () => ''
  },
  clipboard: {writeText:()=>{}},
- sessions: { list: async () => [] }, cron: { models: async () => ({claude:claudeCatalog,claudeError:claudeCatalogError,codex:[{id:'test-codex',label:'GPT Test 5.5',efforts:['low','medium','high','xhigh']}]}), save: async schedule => {schedules=[schedule];return schedules;}, list: async () => schedules, runsList: async () => [] },
+ references: { insertPath: async (agentId,path) => {const text=' '+JSON.stringify(path)+' ';insertedPaths.push({agentId,path,text});return {text};} },
+ sessions: { list: async () => historySnapshot.sessions, history: async () => historySnapshot }, cron: { models: async () => ({claude:claudeCatalog,claudeError:claudeCatalogError,codex:[{id:'test-codex',label:'GPT Test 5.5',efforts:['low','medium','high','xhigh']}]}), save: async schedule => {schedules=[schedule];return schedules;}, list: async () => schedules, runsList: async () => [] },
  files: {
   list: async root => [...contents.keys()].filter(path => path.startsWith(root+'/') && !path.slice(root.length+1).split('/').some(name => globalIgnoredNames.includes(name))).map(info),
   read: async (_, path) => contents.has(path) ? {ok:true,content:contents.get(path),size:contents.get(path).length,modifiedMs:stamps.get(path)} : {ok:false,content:'Missing'},
@@ -120,13 +127,23 @@ contextBridge.exposeInMainWorld('botlogik', {
  traces: { list: async r => ({sessions: traceSessions.get(r.agentId) || [], storageError:''}), clear: async r => {traceSessions.set(r.agentId,(traceSessions.get(r.agentId)||[]).filter(s=>s.id!==r.id));traceChanged?.();}, onChanged: callback => {traceChanged=callback;return ()=>{};} },
  terminal: {
   start: async (agentId, cwd) => { shellLaunches.push({agentId,cwd}); output?.({sessionId:'mock-shell',data:'Shell ready\r\n'}); return {sessionId:'mock-shell'}; },
-  startManaged: async (agentId,cwd,provider,mode,prompt,conversationId,runId,model,reasoningEffort) => {starts++; const selection=mode==='resume'?null:model===undefined?(modelDefaults()[cwd]?.[provider] || {model:'',reasoningEffort:'default'}):{model,reasoningEffort};modelSession={agentId,provider,token:String(starts),selection};modelLaunches.push({agentId,provider,mode,selection}); if (launchFailure) throw new Error(launchFailure); if (earlyExit) { output?.({sessionId:'mock-session',data:'Synthetic startup failure\r\n'}); exit?.({sessionId:'mock-session',code:1,signal:null}); } return {sessionId:'mock-session'};}, stop: async () => {stops++;modelSession=null;},
+  startManaged: async (agentId,cwd,provider,mode,prompt,conversationId,runId,model,reasoningEffort) => {starts++; historyLaunches.push({agentId,provider,mode,conversationId}); const selection=mode==='resume'?null:model===undefined?(modelDefaults()[cwd]?.[provider] || {model:'',reasoningEffort:'default'}):{model,reasoningEffort};modelSession={agentId,provider,token:String(starts),selection};modelLaunches.push({agentId,provider,mode,selection}); if (launchFailure) throw new Error(launchFailure); if (earlyExit) { output?.({sessionId:'mock-session',data:'Synthetic startup failure\r\n'}); exit?.({sessionId:'mock-session',code:1,signal:null}); } return {sessionId:'mock-session'};}, stop: async () => {stops++;modelSession=null;if(historyAfterStop) {historySnapshot=historyAfterStop;historyAfterStop=null;}},
   onExit: callback => {exit=callback;return ()=>{};},
   onOutput: callback => {output=callback;return ()=>{};}, resize: () => {}, input: () => {}
  }
 });
 contextBridge.exposeInMainWorld('workspaceTest', {
  createdRequests: () => createdRequests,
+ insertedPaths: () => insertedPaths,
+ history: (snapshot, afterStop = false) => {if(afterStop)historyAfterStop=snapshot;else historySnapshot=snapshot;},
+ historyLaunches: () => historyLaunches,
+ showFiles: (files, agentId = 'one', expiresAt = Date.now() + 15000) => {
+   const id = String(navigationResults.length + 1);
+   showFilesListener({ id, agentId, expiresAt, files: files.map(item => ({ ...item, ranges: item.ranges || [], file: info('/workspace/' + agentId + '/' + item.path) })) });
+   return id;
+ },
+ navigationResults: () => navigationResults,
+ cancelNavigation: id => cancelFilesListener({id}),
  modelState: () => ({launches:modelLaunches,prepared:modelPrepared,defaults:modelDefaults()}),
  modelBusy: value => {modelBusy=value;},
  presentation: mode => openrouterMock.presentation(mode),

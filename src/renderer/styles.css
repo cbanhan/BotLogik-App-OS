@@ -465,3 +465,6 @@ a {
 @container (max-width: 540px) {
   .history-columns { grid-template-columns: minmax(0, 1fr); }
 }
+
+.ai-code-highlight { background: rgba(250, 190, 70, 0.16); }
+.ai-code-highlight-gutter { border-left: 3px solid #e9b949; margin-left: 3px; }

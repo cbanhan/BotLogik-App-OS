@@ -1,3 +1,7 @@
+import { createConversationUsage, applyConversationUsage, waitForTerminalExit } from './conversation-usage.js';
+import { createAppControlBridge, createNavigationRequests } from './app-control.js';
+import { validateShowFiles } from '../shared/app-tools.js';
+import { workspacePath } from './openrouter-tools.js';
 import { normalizeChatModel, validateChatModel, chatModelArgs, chatSwitchCommand, assertChatSwitchSession } from './chat-models.js';
 import { applyClaudeFocus } from './claude-presentation.js';
 import { createToolTraces } from './tool-traces.js';
@@ -27,6 +31,32 @@ const pty = require('node-pty');
 const { autoUpdater } = require('electron-updater');
 let appUpdates;
 let openRouter;
+const navigationRequests = createNavigationRequests();
+const appControl = createAppControlBridge({ execute: showAgentFiles });
+async function showAgentFiles({ owner, agentId, root }, args, signal) {
+  const requested = validateShowFiles(args);
+  const files = [];
+  const ignored = new Set((await readConfig()).globalIgnoredNames);
+  for (const item of requested) {
+    signal.throwIfAborted();
+    if (item.path.split('/').some(part => ignored.has(part))) throw new Error('This file is hidden by Global File Ignores.');
+    const path = await workspacePath(root, item.path);
+    const result = await readWorkspaceFile(root, path);
+    if (!result.ok) throw new Error(`Cannot open ${item.path}: ${result.content}`);
+    const count = result.content.split(/\r\n|\r|\n/).length;
+    if (item.ranges.some(range => range.endLine > count)) throw new Error(`Line range exceeds ${item.path} (${count} lines). Read the current file first.`);
+    const name = basename(path);
+    files.push({ ...item, file: { kind: 'file', path, relativePath: item.path, name,
+      ext: extname(path).slice(1), previewable: true, isSymlink: false,
+      size: result.size, modifiedMs: result.modifiedMs, sizeLabel: formatBytes(result.size), modifiedLabel: formatModified(result.modifiedMs) } });
+  }
+  signal.throwIfAborted();
+  return navigationRequests.request(owner, { agentId, root, files }, signal);
+}
+ipcMain.on('app-control:result', (event, result) => {
+  if (event.senderFrame === event.sender.mainFrame) navigationRequests.acknowledge(event.sender, result);
+});
+
 const execFileAsync = promisify(execFile);
 
 const conversationHistory = createConversationHistory();
@@ -95,6 +125,15 @@ const MAX_EDITOR_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_AGENTS = 50;
 const CONFIG_DIR = join(homedir(), '.agent-logik');
 const CONFIG_PATH = join(CONFIG_DIR, 'config.json');
+const conversationUsage = createConversationUsage(join(CONFIG_DIR, 'conversation-usage.json'));
+function rememberConversation(session, begin = false) {
+  if (!session?.managed || session.mode === 'prompt' || session.runId) return Promise.resolve();
+  const input = { root: session.historyRoot, provider: session.provider, generation: session.modelToken, conversationId: session.conversationId };
+  return conversationUsage[begin ? 'begin' : 'touch'](input).catch(error => {
+    console.warn('Could not save conversation identity:', error.message);
+  });
+}
+
 const CRON_TIME_ZONE = 'America/New_York';
 const CRON_DAY_INDEXES = [0, 1, 2, 3, 4, 5, 6];
 const CRON_DAY_DISPLAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
@@ -138,11 +177,18 @@ function getActivityBridge() {
         traceContexts.delete(activity.generation);
       }
       else void toolTraces.event(context, event);
+      if (event.hook_event_name === 'UserPromptSubmit') {
+        const session = terminalSessions.get(activity.sessionId);
+        if (session?.monitor?.activity.generation === activity.generation) void rememberConversation(session);
+      }
     },
     onChange(activity) {
       const session = terminalSessions.get(activity.sessionId);
       if (session?.monitor?.activity.generation !== activity.generation) return;
-      if (activity.conversationId) session.conversationId = activity.conversationId;
+      if (validConversationId(activity.conversationId) && activity.conversationId !== session.conversationId) {
+        session.conversationId = activity.conversationId;
+        void rememberConversation(session);
+      }
       sendToWebContents(session.owner, 'terminal:activity', activity);
     }
   });
@@ -1577,10 +1623,14 @@ function stopTerminalSession(key) {
   const session = terminalSessions.get(key);
   if (!session) return;
   session.monitor?.dispose(0, null, true);
+  session.appControl?.dispose();
+  const exited = waitForTerminalExit(session.process);
+  const remembered = rememberConversation(session);
   session.process.kill();
   terminalSessions.delete(key);
   runningAgentPowerKeys.delete(key);
   syncSleepBlocker();
+  return Promise.all([exited, remembered]);
 }
 
 function stopWindowTerminalSessions(webContentsId) {
@@ -2194,9 +2244,15 @@ ipcMain.handle('usage:track', async (_event, { agentId, agentName, branch }) => 
   await writeConfig(updated);
   return { agentUsage, recentSessions: updated.recentSessions };
 });
-ipcMain.handle('sessions:list', async () => {
-  return conversationHistory.list(historyAgents.length ? historyAgents : await scanAgents());
-});
+async function conversationSnapshot() {
+  const agents = historyAgents.length ? historyAgents : await scanAgents();
+  const sessions = await conversationHistory.list(agents, { fresh: true });
+  const canonicalAgents = await Promise.all(agents.map(async agent => ({ ...agent, path: await realpath(agent.path).catch(() => agent.path) })));
+  try { return applyConversationUsage(sessions, canonicalAgents, await conversationUsage.snapshot()); }
+  catch { return { sessions, lastChats: {}, storageError: 'Could not load the last chat. Choose a saved conversation below.' }; }
+}
+ipcMain.handle('sessions:list', async () => (await conversationSnapshot()).sessions);
+ipcMain.handle('sessions:history', async () => conversationSnapshot());
 ipcMain.handle('cron:save', async (_event, schedule) => {
   const config = await readConfig();
   const existingSchedule = config.cronSchedules.find((item) => item.agentId === schedule?.agentId);
@@ -2344,7 +2400,7 @@ ipcMain.handle('terminal:start', async (event, { agentId, cwd }) => {
   if (existing && existing.cwd === resolvedCwd && !existing.managed) {
     return { sessionId: key, cwd: resolvedCwd, shell: existing.shell, reused: true };
   }
-  if (existing) stopTerminalSession(key);
+  if (existing) await stopTerminalSession(key);
 
   const shell = shellCommand();
   const child = pty.spawn(shell, shellArgs(shell), {
@@ -2388,7 +2444,7 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
     let providerConversationId = null;
     let modelSelection = null;
     if (mode === 'resume') {
-      await conversationHistory.list(historyAgents.length ? historyAgents : await scanAgents());
+      await conversationHistory.list(historyAgents.length ? historyAgents : await scanAgents(), { fresh: true });
       const saved = conversationHistory.get(provider, conversationId);
       if (!saved || saved.agentId !== agentId) throw new Error('This saved conversation is no longer available for this workspace. Refresh history and try again.');
       launch = resumeCommand(provider, conversationId);
@@ -2437,9 +2493,10 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
       if (response !== 1) return { cancelled: true };
       if (terminalSessions.get(key) !== existing) throw new Error('The active session changed. Please try again.');
     }
+    const historyRoot = await realpath(resolvedCwd);
     const launchEnv = augmentedEnv();
     launch.command = await resolveCli(launch.command, launchEnv);
-    if (existing) stopTerminalSession(key);
+    if (existing) await stopTerminalSession(key);
     const monitor = await getActivityBridge().prepare({ provider, agentId, sessionId: key,
       conversationId: providerConversationId, automated: mode === 'prompt', env: launchEnv });
     launch.args.push(...monitor.args);
@@ -2447,8 +2504,13 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
     if (provider === 'claude' && mode !== 'prompt' && (await readConfig()).reduceToolClutter) {
       presentationNotice = applyClaudeFocus({ provider, mode, version: monitor.version, args: launch.args, env: launchEnv });
     }
+    let control;
     let child;
     try {
+      if (mode !== 'prompt') {
+        control = await appControl.prepare(provider, { owner: sender, agentId, root: await realpath(resolvedCwd) });
+        launch.args.push(...control.args);
+      }
       child = pty.spawn(launch.command, launch.args, {
         name: 'xterm-256color',
         cols: 80,
@@ -2457,11 +2519,13 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
         env: {
           ...launchEnv,
           ...monitor.env,
+          ...control?.env,
           TERM: 'xterm-256color',
           COLORTERM: 'truecolor'
         }
       });
     } catch (error) {
+      control?.dispose();
       monitor.dispose(1, null);
       // The rejected launch is the failure notification; no session was registered.
       throw error;
@@ -2475,13 +2539,16 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
       managed: true,
       mode,
       modelToken: randomUUID(),
+      historyRoot,
       modelSelection,
       provider,
       conversationId: providerConversationId,
       runId,
       owner: sender,
+      appControl: control,
       monitor
     });
+    void rememberConversation(terminalSessions.get(key), true);
 
     child.onData((data) => {
       sendToWebContents(sender, 'terminal:output', { sessionId: key, data });
@@ -2489,6 +2556,8 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
 
     child.onExit(({ exitCode, signal }) => {
       if (terminalSessions.get(key)?.process !== child) return;
+      void rememberConversation(terminalSessions.get(key));
+      control?.dispose();
       monitor.dispose(exitCode, signal);
       terminalSessions.delete(key);
       runningAgentPowerKeys.delete(key);
@@ -2519,6 +2588,23 @@ ipcMain.handle('references:pick-and-insert', async (event, agentId) => {
   if (terminalSessions.get(key) !== session || !session.managed || session.runId) {
     throw new Error('The agent session changed. Choose the path again.');
   }
+  const text = ' ' + JSON.stringify(path) + ' ';
+  session.process.write('\x1b[200~' + text + '\x1b[201~');
+  return { text };
+});
+
+// Explorer references are constrained to the active terminal's workspace.
+ipcMain.handle('references:insert-path', async (event, { agentId, path } = {}) => {
+  const key = terminalKey(event.sender.id, agentId);
+  const session = terminalSessions.get(key);
+  if (!session?.managed || session.owner !== event.sender || session.runId || session.mode === 'prompt') {
+    throw new Error('Open a manual Claude or Codex session first.');
+  }
+  if (typeof path !== 'string' || !isAbsolute(path) || path.length > 4096 || /[\x00-\x1f\x7f-\x9f]/.test(path)) throw new Error('Choose a valid file or folder path.');
+  await resolveWorkspacePath(session.cwd, path);
+  const entry = await stat(path);
+  if (!entry.isFile() && !entry.isDirectory()) throw new Error('Choose a file or folder.');
+  if (terminalSessions.get(key) !== session) throw new Error('The agent session changed. Add the path again.');
   const text = ' ' + JSON.stringify(path) + ' ';
   session.process.write('\x1b[200~' + text + '\x1b[201~');
   return { text };
@@ -2599,7 +2685,9 @@ ipcMain.on('terminal:resize', (_event, { sessionId, cols, rows }) => {
   session.process.resize(cols, rows);
 });
 ipcMain.handle('terminal:stop', async (_event, sessionId) => {
-  stopTerminalSession(sessionId);
+  const session = terminalSessions.get(sessionId);
+  if (session && session.owner !== _event.sender) throw new Error('This terminal belongs to another window.');
+  await stopTerminalSession(sessionId);
   return { stopped: true };
 });
 
@@ -2637,6 +2725,7 @@ function createWindow() {
 app.whenReady().then(async () => {
   openRouter = registerOpenRouter({
     ipcMain, BrowserWindow, safeStorage, shell, directory: CONFIG_DIR,
+    showFiles: showAgentFiles,
     onTrace: (context, event) => toolTraces.event(context, event),
     getAgents: () => scanAgents(),
     getIgnoredNames: async () => (await readConfig()).globalIgnoredNames,
@@ -2685,3 +2774,5 @@ app.on('window-all-closed', () => {
   syncSleepBlocker();
   if (process.platform !== 'darwin') app.quit();
 });
+
+app.on('before-quit', () => { void appControl.close(); });

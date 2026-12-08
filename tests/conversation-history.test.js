@@ -71,3 +71,32 @@ test('resume uses exact provider IDs as arguments without bypass flags or prompt
   assert.throws(() => resumeCommand('claude', '--dangerously-skip-permissions'));
   assert.throws(() => resumeCommand('other', claudeId));
 });
+
+test('Codex child provenance survives copied parent metadata and root identity stays stable', () => {
+  const child = { type: 'session_meta', payload: { id: codexId, cwd: '/child', source: { subagent: { thread_spawn: { parent_thread_id: claudeId } } } } };
+  const parent = { type: 'session_meta', payload: { id: claudeId, cwd: '/parent', source: 'cli' } };
+  assert.equal(parseConversation('codex', jsonl([child, parent]).split('\n'), null, 1000), null);
+  const copied = { type: 'session_meta', payload: { id: codexId, cwd: '/other', source: 'cli' } };
+  const parsed = parseConversation('codex', jsonl([parent, copied]).split('\n'), null, 1000);
+  assert.equal(parsed.conversationId, claudeId);
+  assert.equal(parsed.cwd, '/parent');
+});
+
+test('a fresh request waits for an in-flight scan then reads newly saved transcripts', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'botlogik-fresh-history-'));
+  try {
+    const workspace = join(root, 'workspace');
+    const codexRoot = join(root, 'codex');
+    await mkdir(workspace); await mkdir(codexRoot);
+    const agents = [{ id: 'a', name: 'Workspace', path: workspace }];
+    const history = createConversationHistory({ codexRoot, claudeRoot: join(root, 'missing') });
+    await writeFile(join(codexRoot, 'new.jsonl'), jsonl([
+      { type: 'session_meta', payload: { id: codexId, cwd: workspace, source: 'cli' } }
+    ]));
+    const first = history.list([]);
+    const fresh = history.list(agents, { fresh: true });
+    assert.equal((await first).length, 0);
+    const next = await fresh;
+    assert.equal(next[0].conversationId, codexId);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

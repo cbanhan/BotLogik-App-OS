@@ -32,9 +32,10 @@ export function parseConversation(provider, lines, fallbackId, modifiedAt) {
     } else {
       const payload = entry.payload || {};
       if (entry.type === 'session_meta') {
-        id = payload.id || payload.session_id;
-        cwd = payload.cwd;
-        child = Boolean(payload.source?.subagent || payload.thread_source?.subagent);
+        // Fork transcripts can contain copied parent metadata. Identity comes from
+        // the first session_meta, and child provenance must never be cleared.
+        if (!id) { id = payload.id || payload.session_id; cwd = payload.cwd; }
+        child ||= Boolean(payload.source?.subagent || payload.thread_source?.subagent);
       }
       if (!prompt && entry.type === 'event_msg' && payload.type === 'user_message') prompt = cleanTitle(payload.message);
       if (!prompt && entry.type === 'response_item' && payload.role === 'user') {
@@ -123,7 +124,7 @@ export function createConversationHistory({ claudeRoot = join(process.env.CLAUDE
           const agent = workspaces.get(canonical);
           if (!agent) continue;
           const key = `${provider}:${record.summary.conversationId}`;
-          const conversation = { ...record.summary, agentId: agent.id, agentName: agent.name };
+          const conversation = { ...record.summary, canonicalCwd: canonical, agentId: agent.id, agentName: agent.name };
           if (provider === 'codex' && titles.has(conversation.conversationId)) conversation.title = titles.get(conversation.conversationId);
           if (!found.has(key) || found.get(key).updatedAt < conversation.updatedAt) found.set(key, conversation);
         } catch { /* Deleted, unreadable or partially written transcripts do not break history. */ }
@@ -134,7 +135,8 @@ export function createConversationHistory({ claudeRoot = join(process.env.CLAUDE
     return [...found.values()].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   }
   return {
-    list(agents) {
+    async list(agents, { fresh = false } = {}) {
+      if (fresh && pending) await pending;
       if (!pending) pending = scan(agents).finally(() => { pending = null; });
       return pending;
     },

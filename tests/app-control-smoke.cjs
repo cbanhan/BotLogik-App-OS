@@ -1,0 +1,60 @@
+// Real Monaco renderer, synthetic workspace, no provider calls.
+const { app, BrowserWindow, session } = require('electron');
+const assert = require('node:assert/strict');
+const { mkdtempSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+app.setPath('userData', mkdtempSync(join(tmpdir(), 'botlogik-control-smoke-')));
+app.whenReady().then(async () => {
+ session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']}, (_, cb) => cb({cancel:true}));
+ const win = new BrowserWindow({width:1440,height:950,show:false,webPreferences:{backgroundThrottling:false,preload:join(__dirname,'fixtures/workspace-preload.cjs')}});
+ const errors=[];
+ win.webContents.on('console-message',(_,level,message)=>{if(level===3) { errors.push(message); console.error(message); }});
+ const run = async code => { try { return await win.webContents.executeJavaScript(code); } catch(error) { console.error('Failed script:',code); throw error; } };
+ const wait = async code => {for(let i=0;i<100;i++){if(await run(code))return;await new Promise(r=>setTimeout(r,50));}throw new Error('Timed out: '+code);};
+ const click = id => run(`document.getElementById(${JSON.stringify(id)}).click()`);
+ const call = async (files, agent = 'one', expiry) => {
+   const n=await run('workspaceTest.navigationResults().length');
+   await run(`workspaceTest.showFiles(${JSON.stringify(files)},${JSON.stringify(agent)}${expiry === undefined ? '' : ','+expiry})`);
+   await wait(`workspaceTest.navigationResults().length === ${n+1}`);
+   return run('workspaceTest.navigationResults().at(-1)');
+ };
+ try {
+  await win.loadFile(join(__dirname,'../out/renderer/index.html'));
+  await wait(`!!document.querySelector('[data-agent-id="one"]')`);
+  await run(`document.querySelector('[data-agent-id="one"]').click()`);
+  await wait(`!!document.querySelector('[data-path="/workspace/one/agent.md"]')`);
+  await run(`workspaceTest.change('/workspace/one/notes.md',Array.from({length:500},(_,i)=>'Code line '+(i+1)).join('\\n'))`);
+  await click('tab-chat');
+  let result = await call([{path:'notes.md',ranges:[{startLine:33,endLine:35},{startLine:47,endLine:48}]},{path:'agent.md'}]);
+  assert.equal(result.error,undefined);
+  assert.equal(result.result.focused,'notes.md');
+  assert.equal(await run(`document.getElementById('workspace-panes').dataset.layout`),'split');
+  assert.equal(await run(`document.querySelectorAll('#editor-tabs [role="tab"]').length`),2);
+  assert.equal(await run(`monaco.editor.getEditors()[0].getPosition().lineNumber`),33);
+  assert.equal(await run(`monaco.editor.getEditors()[0].getModel().getAllDecorations().filter(d=>d.options.className==='ai-code-highlight').length`),2);
+  assert.equal(await run(`document.getElementById('clear-ai-highlights').classList.contains('hidden')`),false);
+  await click('clear-ai-highlights');
+  assert.equal(await run(`monaco.editor.getEditors()[0].getModel().getAllDecorations().filter(d=>d.options.className==='ai-code-highlight').length`),0);
+  result = await call([{path:'notes.md',ranges:[{startLine:500,endLine:501}]}]);
+  assert.match(result.error,/Line numbers changed/);
+  result = await call([{path:'notes.md',ranges:[{startLine:33,endLine:33}]}]);
+  assert.equal(result.error,undefined);
+  await run(`monaco.editor.getEditors()[0].trigger('keyboard','type',{text:'LOCAL DRAFT '})`);
+  assert.equal(await run(`monaco.editor.getEditors()[0].getModel().getAllDecorations().filter(d=>d.options.className==='ai-code-highlight').length`),0);
+  result = await call([{path:'notes.md',ranges:[{startLine:33,endLine:33}]}]);
+  assert.match(result.error,/unsaved edits/);
+  result = await call([{path:'agent.md'},{path:'notes.md'}]);
+  assert.equal(result.error,undefined);
+  assert.equal(result.result.opened[1].localDraft,true);
+  await run(`document.querySelector('[data-path="/workspace/one/notes.md"]').click()`);
+  assert.equal(await run(`monaco.editor.getEditors()[0].getValue().includes('LOCAL DRAFT')`),true);
+  result = await call([{path:'agent.md'}],'two');
+  assert.match(result.error,/Select this assistant/);
+  result = await call([{path:'agent.md'}],'one',1);
+  assert.match(result.error,/Navigation was stopped/);
+  assert.deepEqual(errors,[]);
+  console.log('App control smoke passed: tabs, focus, 500-line scrolling, ranges, clearing, drafts, wrong workspace, expiration.');
+  app.exit(0);
+ } catch(error) {console.error(error);app.exit(1);}
+});

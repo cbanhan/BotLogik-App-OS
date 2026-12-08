@@ -18,6 +18,7 @@ test('history separates automated runs and chats, scopes agents, and paginates c
     recentSessions: [{ agentId: 'a', provider: 'claude', conversationId: 'one', updatedAt: '2026-09-30T11:00:00Z', title: 'Saved task' }, { agentId: 'removed', provider: 'codex', conversationId: 'hidden', updatedAt: '2026-09-30T12:00:00Z' }],
     scheduledRunsByAgent: new Map([['a', [{ id: 'run', agentId: 'a', conversationId: 'one', startedAt: '2026-09-30T10:00:00Z', status: 'completed' }, { id: 'old', agentId: 'a', startedAt: '2026-09-29T10:00:00Z', status: 'failed' }]]]),
     agentById: id => ['a', 'b'].includes(id) ? { name: id } : null,
+    lastChatsByAgent: {}, historyStorageError: '',
     activeAgentId: null, agentShowAllChats: false, homeShowAllChats: false,
     historyShowAllRuns: { home: false, agent: false }, scheduleExecutionLabel: () => 'Claude',
     esc: value => value, formatRunTimestamp: value => value, scheduledRunStatusClass: () => '',
@@ -73,4 +74,45 @@ test('resume navigation respects cancelled navigation and scheduled activity', a
   await context.resumeConversation(session); assert.deepEqual(calls[0], ['codex', 'resume', 'id']);
   context.hasActiveScheduledRun = () => true;
   await context.resumeConversation(session); assert.match(calls[1], /Stop the scheduled run/);
+});
+
+test('refresh requested during an old scan queues a fresh scan before updating the UI', async () => {
+  let release, calls = 0;
+  const old = new Promise(resolve => { release = resolve; });
+  const rendered = [];
+  const context = {
+    window: { botlogik: { sessions: { history: () => { calls++; return calls === 1 ? old : Promise.resolve({ sessions: [{ conversationId: 'latest' }], lastChats: { a: { status: 'ready' } } }); } } } },
+    historyLoading: null, historyRefreshRequested: false, recentSessions: [], lastChatsByAgent: {}, historyStorageError: '',
+    renderRecentSessions: () => rendered.push(context.recentSessions[0].conversationId), renderAgentRecentSessions() {}, showToast() {}, console
+  };
+  vm.createContext(context);
+  vm.runInContext(functionSource('async function refreshConversationHistory()', '      async function resumeConversation'), context);
+  const beforeEnd = context.refreshConversationHistory();
+  const afterEnd = context.refreshConversationHistory();
+  release({ sessions: [{ conversationId: 'stale' }], lastChats: {} });
+  await Promise.all([beforeEnd, afterEnd]);
+  assert.equal(calls, 2);
+  assert.deepEqual(rendered, ['latest']);
+});
+
+test('Continue last chat uses the tracked exact ID even when another chat sorts first', () => {
+  const button = {}, detail = {};
+  let clicked;
+  const context = {
+    document: { getElementById: id => id === 'continue-last-chat' ? button : detail }, activeAgentId: 'a', historyStorageError: '',
+    lastChatsByAgent: { a: { status: 'ready', provider: 'codex', conversationId: 'last' } },
+    recentSessions: [{ agentId: 'a', provider: 'codex', conversationId: 'other', title: 'Other' }, { agentId: 'a', provider: 'codex', conversationId: 'last', title: 'Tracked chat' }],
+    resumeConversation: session => { clicked = session.conversationId; }
+  };
+  vm.createContext(context);
+  vm.runInContext(functionSource('function renderContinueLastChat()', '      function renderConversationList'), context);
+  context.renderContinueLastChat();
+  assert.equal(button.disabled, false);
+  button.onclick(); assert.equal(clicked, 'last');
+  assert.equal(detail.textContent, 'Tracked chat');
+  context.lastChatsByAgent.a = { status: 'unconfirmed', provider: 'codex' };
+  context.renderContinueLastChat();
+  assert.equal(button.disabled, true);
+  assert.equal(button.onclick, null);
+  assert.match(detail.textContent, /did not report/);
 });

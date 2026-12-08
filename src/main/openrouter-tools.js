@@ -1,3 +1,4 @@
+import { appTools } from '../shared/app-tools.js';
 import { lstat, realpath, readdir, mkdir, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { resolve, relative, join, dirname, isAbsolute } from 'node:path';
@@ -10,6 +11,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const schema = (name, description, properties, required) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
 const string = { type: 'string' };
 export const localTools = [
+  ...appTools.map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })),
   schema('list_files', 'List a workspace directory. Use . for the root. Secret and dependency directories are excluded.', { path: string }, ['path']),
   schema('read_file', 'Read a UTF-8 workspace file and its sha256, required when overwriting it. Maximum 100 KB.', { path: string }, ['path']),
   schema('search_files', 'Search literal text recursively in workspace files; bounded to 1000 files and 100 matches.', { query: string }, ['query']),

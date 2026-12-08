@@ -239,7 +239,7 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
           emit(run);
           onTrace(root, id, { hook_event_name: 'PreToolUse', tool_call_id: call.id, tool_name: call.function.name, tool_input: call.function.arguments });
           try {
-            result = await executeTool(root, call.function.name, JSON.parse(call.function.arguments), { signal: run.controller.signal, approve: proposal => approve(run, proposal) });
+            result = await executeTool(root, call.function.name, JSON.parse(call.function.arguments), { owner: run.owner, signal: run.controller.signal, approve: proposal => approve(run, proposal) });
           } catch (e) { if (run.controller.signal.aborted) throw e; result = { error: redact(e.message).slice(0, 1000) }; }
           onTrace(root, id, { hook_event_name: result?.error ? 'PostToolUseFailure' : 'PostToolUse', tool_call_id: call.id, tool_name: call.function.name, tool_response: result, denied: result?.denied === true });
           run.traceCall = null;

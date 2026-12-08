@@ -1,14 +1,23 @@
+import { executeLocalTool } from './openrouter-tools.js';
 import { join } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { findMentionFiles } from './openrouter-files.js';
 import { createOpenRouter } from './openrouter.js';
 
-export function registerOpenRouter({ ipcMain, BrowserWindow, safeStorage, shell, directory, getAgents, getIgnoredNames = async () => [], canStart, onActivity = () => {}, onTrace = () => {} }) {
+export function registerOpenRouter({ ipcMain, BrowserWindow, safeStorage, shell, directory, getAgents, showFiles, getIgnoredNames = async () => [], canStart, onActivity = () => {}, onTrace = () => {} }) {
   const senders = new Map();
   const aliases = new Map();
   const bindings = new Map();
   const workspaceAgents = new Map();
   const router = createOpenRouter({ directory: join(directory, 'openrouter'), safeStorage, getIgnoredNames,
+    executeTool(root, name, args, options) {
+      if (name === 'show_files') {
+        const owner = senders.get(options.owner);
+        if (!owner || !showFiles) throw new Error('Editor navigation is unavailable.');
+        return showFiles({ owner, agentId: workspaceAgents.get(root), root }, args, options.signal);
+      }
+      return executeLocalTool(root, name, args, options);
+    },
     onTrace(root, id, event) { onTrace({ agentId: workspaceAgents.get(root), provider: 'openrouter', id, conversationId: id }, event); },
     onChange(owner, chat) {
       const sender = senders.get(owner);

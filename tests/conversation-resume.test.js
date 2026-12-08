@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { waitForTerminalExit } from '../src/main/conversation-usage.js';
+import { appControlArgs } from '../src/main/app-control.js';
 import { applyClaudeFocus } from '../src/main/claude-presentation.js';
 import { resumeCommand, validConversationId } from '../src/main/conversation-history.js';
 
@@ -16,6 +18,8 @@ function harness({ existing, saved = { agentId: 'a' }, response = 0, installing 
   const sessions = new Map(existing ? [['terminal', existing]] : []);
   const context = {
     appUpdates: { installing }, applyClaudeFocus,
+    rememberConversation: async () => {},
+    appControl: { prepare: async provider => ({ args: appControlArgs(provider, 'http://127.0.0.1:1234/mcp'), env: {}, dispose() {} }) },
     assertClaudeModelSupported: async () => {}, scheduleModelOptions: () => ({}),
     openRouter: { isRunning: () => false }, realpath: async path => path,
     ipcMain: { handle(name, callback) { if (name === 'terminal:start-managed') handler = callback; } },
@@ -46,7 +50,7 @@ test('resumes a saved conversation and rejects missing or cross-workspace histor
   const h = harness();
   const result = await h.call();
   assert.equal(result.conversationId, id);
-  assert.deepEqual(h.launches, [{ command: 'claude', args: ['--resume', id] }]);
+  assert.deepEqual(h.launches, [{ command: 'claude', args: ['--resume', id, ...appControlArgs('claude', 'http://127.0.0.1:1234/mcp')] }]);
   for (const saved of [null, { agentId: 'another-workspace' }]) {
     const invalid = harness({ saved, existing: { managed: true } });
     await assert.rejects(invalid.call(), /no longer available/);
@@ -94,4 +98,36 @@ test('Claude clutter preference applies on resume without changing Codex or unat
   const older = harness({ reduceToolClutter: true, version:'2.1.200' });
   assert.match((await older.call()).presentationNotice, /normal view/);
   assert.ok(!older.launches[0].args.includes('--settings'));
+});
+
+
+test('ending a terminal records identity and waits for process exit before resolving', async () => {
+  let exit, killed = false, finished = false;
+  const recorded = [];
+  const session = { provider: 'codex', conversationId: id, process: {
+    onExit(callback) { exit = callback; return { dispose() {} }; }, kill() { killed = true; }
+  } };
+  const context = { terminalSessions: new Map([['key', session]]), runningAgentPowerKeys: new Set(),
+    syncSleepBlocker() {}, waitForTerminalExit, rememberConversation: async value => { recorded.push(value.conversationId); } };
+  vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('function stopTerminalSession(key)'), source.indexOf('function stopWindowTerminalSessions')), context);
+  const stopped = context.stopTerminalSession('key').then(() => { finished = true; });
+  assert.equal(killed, true);
+  assert.deepEqual(recorded, [id]);
+  await Promise.resolve(); assert.equal(finished, false);
+  exit(); await stopped; assert.equal(finished, true);
+});
+
+test('conversation tracking ignores scheduled runs and regular shells', async () => {
+  const records = [];
+  const context = { conversationUsage: { begin: async input => records.push(input), touch: async input => records.push(input) }, console };
+  vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('function rememberConversation('), source.indexOf('const CRON_TIME_ZONE')), context);
+  const manual = { managed: true, provider: 'codex', historyRoot: '/workspace', modelToken: 'generation', conversationId: id };
+  await context.rememberConversation({ ...manual, mode: 'prompt' }, true);
+  await context.rememberConversation({ ...manual, runId: 'scheduled' }, true);
+  await context.rememberConversation({ ...manual, managed: false }, true);
+  assert.equal(records.length, 0);
+  await context.rememberConversation(manual, true);
+  assert.equal(records[0].conversationId, id);
 });
