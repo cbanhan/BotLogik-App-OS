@@ -1,6 +1,6 @@
 # OpenRouter in BotLogik
 
-OpenRouter is a third, manual agent option alongside the existing Claude Code and Codex terminals. It uses native text chat and local tools; no additional CLI or dependency is installed.
+OpenRouter is a third agent option alongside the existing Claude Code and Codex terminals. It uses native text chat and local tools; no additional CLI or dependency is installed.
 
 ## Use
 
@@ -10,7 +10,7 @@ OpenRouter is a third, manual agent option alongside the existing Claude Code an
 4. Review each file replacement or command and choose **Allow once** or **Deny**. Reading/searching permitted workspace files does not prompt. Commands explicitly show that they run with the user's permissions, without a sandbox.
 5. **Stop** cancels the request, resolves pending approvals, and kills the running command's process group. Completed writes remain on disk. **New Chat** and **End Session** are always visible in the chat header. **New Chat** starts fresh with the agent’s saved model; during a run it becomes **Stop & New Chat**. **End Session** stops the active run and returns to the agent choices. Both keep saved conversations in history and ask before discarding an unsent draft. Choosing a different model while viewing a conversation starts a new chat and keeps the original in history. Opening OpenRouter after an app restart starts a new chat with the saved model; the conversation dropdown reopens older chats explicitly. Unavailable saved models are identified and require a new selection.
 
-Conversations are separate from the Claude/Codex Recent Chats list. This implementation supports text chat and manual runs; image attachments, scheduled OpenRouter runs, MCP integrations, token streaming, and automatic context compaction are not included. Existing terminal attachment controls are disabled while the OpenRouter panel is open. Responses appear after each model request completes; tool requests/results appear as the loop progresses.
+Conversations are separate from the Claude/Codex Recent Chats list. This implementation supports text chat, manual runs, and independent collaboration workers; image attachments, scheduled OpenRouter runs, external workspace MCP integrations, token streaming, and automatic context compaction are not included. Existing terminal attachment controls are disabled while the OpenRouter panel is open. Responses appear after each model request completes; tool requests/results appear as the loop progresses.
 
 ## Runtime and storage
 
@@ -32,7 +32,7 @@ Messages, relevant file contents, tool results, and model reasoning metadata are
 - Read/write tools support files up to 100 KB. Existing writes require the SHA-256 from a prior read, checked again after approval; hard-linked files cannot be overwritten. Users still need to consider unsaved editor drafts when approving edits; the existing editor conflict flow remains in place.
 - Searches inspect up to 1,000 entries and return up to 100 matches. Directory listings return up to 500 entries.
 - A bounded conversation size stops the run and asks for a new chat rather than silently dropping context. Smaller provider context limits can still produce a provider error.
-- Only one OpenRouter run per canonical workspace. Existing terminal sessions must be stopped before an OpenRouter run. Terminal launches and scheduled runs cannot start in a workspace with an active OpenRouter run. Active OpenRouter runs block update restart and participate in sleep prevention.
+- Only one manual OpenRouter run per canonical workspace. Existing terminal sessions must be stopped before starting a manual OpenRouter run; manual OpenRouter activity still conflicts with terminal/scheduled launches. Collaboration workers have separate session identities and can coexist with manual work in the same workspace. Active OpenRouter runs block update restart and participate in sleep prevention.
 
 ## Validation
 
@@ -57,3 +57,14 @@ OpenRouter history has a searchable conversation dropdown with Pin/Unpin and Del
 Unpinned conversations expire after 30 days since their last activity (`updatedAt`). Cleanup scans all OpenRouter workspace stores at application startup and hourly while BotLogik runs. Pinned chats and workspaces with active runs are skipped. Pinning does not reset the inactivity clock; an already-stale chat becomes eligible at the next cleanup after unpinning. This policy does not affect Claude or Codex history.
 
 Assistant responses render Markdown headings, emphasis, nested lists, quotes, code blocks, tables, and HTTP(S) links. User messages, attachments, tool results, and approval proposals remain literal text. Rendering uses [Marked](https://marked.js.org/using_advanced) followed by a narrow [DOMPurify](https://github.com/cure53/DOMPurify) allowlist; remote images, scripts, styling, and form controls are excluded. Links open in the system browser through a validated IPC handler.
+
+
+## Collaboration sessions
+
+OpenRouter can request help from configured collaborators and act as a background specialist. Caller descriptions are refreshed on each native-chat turn. Background sessions load the selected instruction entry and task messages, have their own request loop and cancellation, and are excluded from the manual conversation dropdown. They cannot navigate the editor through `show_files`.
+
+Worker commands and writes still require human approval, routed to the task inspector with exact task/attempt identity. Closing the inspector or switching the manual workspace does not cancel the worker. Cancelling a manual chat never cancels an unrelated worker. A caller model cannot approve a worker action on your behalf.
+
+Background history remains protected while its collaboration task is retained. Removing/expiring the task releases the transcript for normal OpenRouter cleanup; it does not immediately delete the transcript. Manual history deletion cannot remove a protected worker conversation.
+
+The worker uses an explicit model or the target workspace's saved model; missing selection requires setup. Workspace MCP presets and provider-specific skills are not loaded automatically, so selecting the same folder does not guarantee Claude/Codex tool parity. OpenRouter still has no scheduled-run interface, token streaming, or automatic context compaction. See [Agent collaboration](collaboration.md) for wait delivery, artifacts, limits, and recovery.

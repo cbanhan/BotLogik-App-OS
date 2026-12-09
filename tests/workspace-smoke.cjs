@@ -13,12 +13,26 @@ app.whenReady().then(async () => {
  const run = code => win.webContents.executeJavaScript(code);
  const wait = async code => {for(let i=0;i<100;i++){if(await run(code))return;await new Promise(r=>setTimeout(r,50));}throw new Error('Timed out: '+code);};
  const click = id => run(`document.getElementById(${JSON.stringify(id)}).click()`);
+ const assertAgentOnly = async () => {
+  assert.equal(await run(`document.getElementById('workspace-panes').dataset.layout`),'agent');
+  assert.equal(await run(`getComputedStyle(document.getElementById('pane-files')).display`),'none');
+  assert.notEqual(await run(`getComputedStyle(document.getElementById('pane-chat')).display`),'none');
+  assert.notEqual(await run(`getComputedStyle(document.getElementById('agent-sidebar')).display`),'none');
+ };
  const open = path => run(`document.querySelector('[data-path="${path}"]').click()`);
  try {
   await win.loadFile(join(__dirname,'../out/renderer/index.html'));
   await wait(`!!document.querySelector('[data-agent-id="one"]')`);
+  // A previous Dev/Split preference must not choose the next app's opening mode.
+  assert.equal(await run(`document.getElementById('workspace-panes').dataset.layout`),'agent');
+  await run(`localStorage.setItem('botlogik.workspace',JSON.stringify({...JSON.parse(localStorage.getItem('botlogik.workspace') || '{}'),layout:'split',agents:false}))`);
+  await new Promise(resolve => { win.webContents.once('did-finish-load', resolve); win.webContents.reload(); });
+  await wait(`!!document.querySelector('[data-agent-id="one"]')`);
+  assert.equal(await run(`document.getElementById('workspace-panes').dataset.layout`),'agent');
   await run(`document.querySelector('[data-agent-id="one"]').click()`);
   await wait(`!!document.querySelector('[data-path="/workspace/one/agent.md"]')`);
+  await assertAgentOnly();
+  await click('layout-split');
   assert.equal(await run(`document.getElementById('workspace-panes').dataset.layout`),'split');
   await click('tab-files');
   assert.equal(await run(`getComputedStyle(document.getElementById('file-explorer')).display`),'none');
@@ -66,8 +80,12 @@ app.whenReady().then(async () => {
   await wait(`document.querySelectorAll('.image-attachment').length === 2`);
   await run(`document.querySelector('[data-agent-id="two"]').click()`);
   await wait(`document.getElementById('image-tray').classList.contains('hidden')`);
+  await assertAgentOnly();
   await run(`document.querySelector('[data-agent-id="one"]').click()`);
   await wait(`document.querySelectorAll('.image-attachment').length === 2`);
+  await assertAgentOnly();
+  assert.equal(await run(`document.querySelector('#terminal-host .xterm') === window.originalTerminal`),true);
+  await click('layout-dev');
   await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
   await new Promise(resolve=>setTimeout(resolve,250));
   writeFileSync('/tmp/botlogik-image-tray.png',(await win.webContents.capturePage()).toPNG());
@@ -170,9 +188,13 @@ app.whenReady().then(async () => {
   assert.equal(await run(`JSON.parse(localStorage.getItem('botlogik.workspace')).explorerRatio`),savedProportions.explorerRatio);
   await run(`document.querySelector('[data-agent-id="two"]').click()`);
   await wait(`!!document.querySelector('[data-path="/workspace/two/agent.md"]')`);
+  await assertAgentOnly();
   assert.equal(await run(`document.querySelectorAll('#editor-tabs [role="tab"]').length`),0);
   await run(`document.querySelector('[data-agent-id="one"]').click()`);
   await wait(`document.querySelectorAll('#editor-tabs [role="tab"]').length === 2`);
+  await assertAgentOnly();
+  assert.deepEqual(await run(`workspaceTest.stats()`),{starts:2,stops:2});
+  await click('layout-split');
   await wait(`document.querySelector('#monaco-host .view-lines')?.textContent.includes('Fresh')`);
   await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
   writeFileSync('/tmp/botlogik-split-workspace.png',(await win.webContents.capturePage()).toPNG());
@@ -194,6 +216,14 @@ app.whenReady().then(async () => {
   await run(`document.querySelector('[data-agent-id="two"]').click()`);
   await wait(`!!document.querySelector('[data-path="/workspace/two/agent.md"]')`);
   await run(`document.querySelector('[data-agent-id="one"]').click()`);
+  await assertAgentOnly();
+  await click('layout-dev');
+  await wait(`document.querySelector('#monaco-host .view-lines')?.textContent.includes('UNSAVED')`);
+  assert.deepEqual(await run(`workspaceTest.stats()`),{starts:2,stops:2});
+  // Selecting the current agent also resets only the view, keeping its dirty draft.
+  await run(`document.querySelector('[data-agent-id="one"]').click()`);
+  await assertAgentOnly();
+  await click('layout-dev');
   await wait(`document.querySelector('#monaco-host .view-lines')?.textContent.includes('UNSAVED')`);
   await run(`workspaceTest.remove('/workspace/one/notes.md')`);
   await wait(`document.getElementById('file-conflict-message').textContent.includes('deleted')`);
@@ -214,9 +244,11 @@ app.whenReady().then(async () => {
   await wait(`!!document.querySelector('[data-agent-id="one"]')`);
   await run(`document.querySelector('[data-agent-id="one"]').click()`);
   await wait(`document.getElementById('view-chat').classList.contains('flex')`);
-  assert.equal(await run(`document.getElementById('workspace-panes').dataset.layout`),'editor');
+  await assertAgentOnly();
   assert.equal(await run(`document.getElementById('workspace-panes').style.getPropertyValue('--files-width')`),`${savedProportions.filesRatio * 100}%`);
-  assert.equal(await run(`document.getElementById('workspace-panes').style.getPropertyValue('--explorer-width')`),`${savedProportions.explorerRatio * 100}%`);
+  assert.equal(await run(`document.getElementById('workspace-panes').style.getPropertyValue('--explorer-width')`),`${savedProportions.explorerRatio / savedProportions.filesRatio * 100}%`);
+  assert.equal(await run(`JSON.parse(localStorage.getItem('botlogik.workspace')).explorerRatio`),savedProportions.explorerRatio);
+  assert.equal(await run(`JSON.parse(localStorage.getItem('botlogik.workspace')).filesRatio`),savedProportions.filesRatio);
   assert.equal(await run(`document.getElementById('agent-sidebar').style.width`),`${savedSidebarWidth}px`);
 
   // Creation validates names, preserves existing folders, and opens the resulting workspace.
@@ -305,7 +337,7 @@ app.whenReady().then(async () => {
   await run(`document.querySelector('[data-agent-id="Research"] .duplicate-btn').click()`);
   await wait(`!!document.querySelector('[data-agent-id="Research-copy"]')`);
   assert.deepEqual(errors,[]);
-  console.log('PASS: split layout, editor tabs, draft retention, disk conflicts, clean reload, Git diff, persistent terminal, resizing, workspace switching, sidebar toggles, disk replacement, deleted-file protection, dirty-tab closing, saved layout restoration, agent creation, name validation, existing-folder connection.');
+  console.log('PASS: split layout, editor tabs, draft retention, disk conflicts, clean reload, Git diff, persistent terminal, resizing, workspace switching, sidebar toggles, disk replacement, deleted-file protection, dirty-tab closing, Agent Only startup despite saved split/editor modes, Agent Only navigation with preserved drafts/sessions, explicit Dev Mode, saved pane proportions, agent creation, name validation, existing-folder connection.');
  } catch(error) {console.error(error);console.error(errors);console.log(await run(`({preview:document.getElementById('file-preview').innerText.slice(0,1800),rect:document.getElementById('monaco-host').getBoundingClientRect().toJSON()})`));writeFileSync('/tmp/botlogik-workspace-failure.png',(await win.webContents.capturePage()).toPNG());process.exitCode=1;}
  finally {win.destroy();app.exit(process.exitCode || 0);}
 });

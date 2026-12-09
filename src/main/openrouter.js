@@ -15,9 +15,11 @@ export async function atomicJSON(path, value) {
   finally { await rm(temp, { force: true }); }
 }
 
-export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThis.fetch, executeTool = executeLocalTool, onChange = () => {}, onTrace = () => {}, getIgnoredNames = async () => [] }) {
+export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThis.fetch, executeTool = executeLocalTool, onChange = () => {}, onTrace = () => {}, getIgnoredNames = async () => [], getContext = async () => '', extraTools = [] }) {
   const active = new Map();
   const historyLocks = new Set();
+  const activeFor = (root, id) => [...active.values()].find(r => r.root === root && (!id || r.chat?.id === id || r.chatId === id));
+  const manualActive = root => active.has(root);
   let modelCache = null;
   const keyPath = join(directory, 'key.json');
   const workspaceDir = root => join(directory, createHash('sha256').update(root).digest('hex'));
@@ -78,8 +80,8 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
     await atomicJSON(join(dir, `${chat.id}.json`), chat);
   }
   function view(chat) {
-    const run = active.get(chat.root);
-    return { id: chat.id, root: chat.root, title: chat.title, model: chat.model, messages: chat.messages.filter(m => m.role !== 'system').map(({ reasoning_details, reasoning, ...m }) => m),
+    const run = activeFor(chat.root, chat.id);
+    return { id: chat.id, root: chat.root, background: chat.background === true, title: chat.title, model: chat.model, messages: chat.messages.filter(m => m.role !== 'system').map(({ reasoning_details, reasoning, ...m }) => m),
       pinned: chat.pinned === true, usage: chat.usage, updatedAt: chat.updatedAt, notice: chat.notice || '', error: chat.error || '', busy: run?.chat?.id === chat.id,
       activeTool: run?.chat?.id === chat.id ? run.traceCall?.function?.name || null : null,
       pending: run?.chat?.id === chat.id ? run.pending || null : null };
@@ -87,7 +89,7 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
   function emit(run) { onChange(run.owner, view(run.chat)); }
   async function load(root, id) {
     if (!validId(id)) throw new Error('Invalid conversation.');
-    const run = active.get(root);
+    const run = activeFor(root, id);
     if (run?.chat?.id === id) return run.chat;
     const chat = JSON.parse(await readFile(join(workspaceDir(root), `${id}.json`), 'utf8'));
     if (chat.root !== root || chat.id !== id || !Array.isArray(chat.messages)) throw new Error('Invalid saved conversation.');
@@ -103,7 +105,7 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
     }
   }
   async function editHistory(root, action) {
-    if (active.has(root) || historyLocks.has(root)) throw new Error('Stop the current run or wait for history to finish updating.');
+    if (activeFor(root) || historyLocks.has(root)) throw new Error('Stop the current run or wait for history to finish updating.');
     historyLocks.add(root);
     try { return await action(); } finally { historyLocks.delete(root); }
   }
@@ -116,7 +118,8 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
   }
   async function remove(root, id) {
     return editHistory(root, async () => {
-      await load(root, id);
+      const chat = await load(root, id);
+      if (chat.background && chat.backgroundRetained !== false) throw new Error('This conversation belongs to a retained collaboration task.');
       await rm(join(workspaceDir(root), `${id}.json`));
     });
   }
@@ -130,11 +133,11 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
         try {
           const chat = JSON.parse(await readFile(join(dir, name), 'utf8'));
           if (typeof chat.root !== 'string' || workspaceDir(chat.root) !== dir || chat.id !== name.slice(0, -5)) continue;
-          if (active.has(chat.root) || historyLocks.has(chat.root)) continue;
+          if (activeFor(chat.root) || historyLocks.has(chat.root)) continue;
           await editHistory(chat.root, async () => {
             // Re-read under the lock so a newly pinned conversation is never removed.
             const current = await load(chat.root, chat.id);
-            if (!current.pinned && Date.parse(current.updatedAt) <= now - 30 * 86400000) await rm(join(dir, name));
+            if ((!current.background || current.backgroundRetained === false) && !current.pinned && Date.parse(current.updatedAt) <= now - 30 * 86400000) await rm(join(dir, name));
           });
         } catch (e) { if (e.code && e.code !== 'ENOENT') throw e; }
       }
@@ -145,9 +148,16 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
     try { names = await readdir(workspaceDir(root)); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
     const chats = [];
     for (const name of names.filter(n => n.endsWith('.json'))) {
-      try { const c = await load(root, name.slice(0, -5)); chats.push({ pinned: c.pinned === true, id: c.id, title: c.title, model: c.model, updatedAt: c.updatedAt }); } catch {}
+      try { const c = await load(root, name.slice(0, -5)); chats.push({ background: c.background === true, pinned: c.pinned === true, id: c.id, title: c.title, model: c.model, updatedAt: c.updatedAt }); } catch {}
     }
     return chats.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+  }
+  async function releaseBackground(root, id) {
+    if (activeFor(root, id)) throw new Error('The background conversation is still active.');
+    const chat = await load(root, id);
+    if (!chat.background) throw new Error('Only background history can be released.');
+    chat.backgroundRetained = false;
+    await save(chat);
   }
   async function modelPreference(root, model) {
     const dir = workspaceDir(root), path = join(dir, 'preferences.json');
@@ -162,10 +172,10 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
       return { model: typeof saved.model === 'string' ? saved.model : '' };
     } catch (e) { if (e.code === 'ENOENT') return { model: '' }; throw e; }
   }
-  async function create(root, model) {
-    if (active.has(root) || historyLocks.has(root)) throw new Error('Stop the current run first.');
+  async function create(root, model, { background = false } = {}) {
+    if ((!background && manualActive(root)) || historyLocks.has(root)) throw new Error('Stop the current run first.');
     if (!(await models()).some(m => m.id === model)) throw new Error('Select a tool-capable model.');
-    const chat = { id: randomUUID(), root, model, title: 'New conversation', updatedAt: new Date().toISOString(), messages: [{ role: 'system', content: SYSTEM }], usage: { tokens: 0, cost: 0, requests: 0, costReported: false } };
+    const chat = { id: randomUUID(), root, model, background, backgroundRetained: background, title: 'New conversation', updatedAt: new Date().toISOString(), messages: [{ role: 'system', content: SYSTEM }], usage: { tokens: 0, cost: 0, requests: 0, costReported: false } };
     await save(chat); return view(chat);
   }
   function approve(run, proposal) {
@@ -177,30 +187,37 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
       emit(run);
     });
   }
-  function decide(root, owner, id, allowed) {
-    const run = active.get(root);
+  function decide(root, owner, id, allowed, conversationId) {
+    const run = conversationId ? activeFor(root, conversationId) : active.get(root);
     if (!run || run.owner !== owner || run.pending?.id !== id) throw new Error('This approval is no longer active.');
     const resolve = run.resolveApproval;
     run.pending = null; run.resolveApproval = null;
     resolve(allowed === true); emit(run);
   }
-  function stop(root, owner) {
-    const run = active.get(root);
+  function stop(root, owner, conversationId) {
+    const run = conversationId ? activeFor(root, conversationId) : active.get(root);
     if (!run || (owner !== undefined && run.owner !== owner)) return;
     run.controller.abort(); run.resolveApproval?.(false); run.pending = null;
     return run.done;
   }
-  async function send(root, owner, { id, text, maxRequests = 12 }) {
-    if (active.has(root) || historyLocks.has(root)) throw new Error('A run is already active in this workspace.');
-    if (typeof text !== 'string' || !text.trim() || text.length > 20_000) throw new Error('Enter a message up to 20,000 characters.');
+  async function send(root, owner, { id, text, maxRequests = 12 }, execution = {}) {
+    if (activeFor(root, id) || (!execution.background && manualActive(root)) || historyLocks.has(root)) throw new Error('A run is already active in this workspace.');
+    if (typeof text !== 'string' || !text.trim() || text.length > (execution.background ? 180_000 : 20_000)) throw new Error('Message exceeds the supported size.');
     if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > 30) throw new Error('Choose a request limit from 1 to 30.');
     // Reserve before any await to prevent concurrent sends in one workspace.
-    const run = { owner, controller: new AbortController(), chat: null, pending: null };
+    const runKey = execution.background ? `${root}\0${id}` : root;
+    const run = { root, chatId: id, owner, controller: new AbortController(), chat: null, pending: null };
     run.done = new Promise(resolve => { run.finish = resolve; });
-    active.set(root, run);
+    active.set(runKey, run);
+    const abort = () => { run.controller.abort(); run.resolveApproval?.(false); };
+    execution.signal?.addEventListener('abort', abort, { once: true });
+    if (execution.signal?.aborted) abort();
     try {
       const chat = await load(root, id); run.chat = chat;
-      const attachments = await readMentionFiles(root, text, await getIgnoredNames());
+      if (chat.background && !execution.background) throw new Error('Background conversations are read-only in manual chat.');
+      const context = await getContext(root, { id, owner, background: !!execution.background });
+      chat.messages[0] = { role: 'system', content: SYSTEM + (context ? '\n\n' + context : '') };
+      const attachments = execution.background ? [] : await readMentionFiles(root, text, await getIgnoredNames());
       const token = await key();
       const model = (await models()).find(m => m.id === chat.model);
       if (!model) throw new Error('This model no longer supports tools. Start a new conversation with another model.');
@@ -218,7 +235,7 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
         const size = JSON.stringify(apiMessages(chat.messages)).length;
         if (size > Math.min(180_000, Math.max(4000, (model.context - 4096) * 2))) throw new Error('Conversation reached its context limit. Start a new conversation.');
         const data = await request('/chat/completions', { token, signal: run.controller.signal, body: {
-          model: chat.model, messages: apiMessages(chat.messages), tools: localTools, provider: { require_parameters: true },
+          model: chat.model, messages: apiMessages(chat.messages), tools: [...new Map([...localTools.filter(tool => !execution.background || tool.function.name !== 'show_files'), ...(execution.background ? [] : extraTools), ...(execution.tools || [])].map(tool => [tool.function.name, tool])).values()], provider: { require_parameters: true },
           max_tokens: Math.min(4096, model.maxOutput), stream: false
         } });
         run.controller.signal.throwIfAborted();
@@ -239,7 +256,7 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
           emit(run);
           onTrace(root, id, { hook_event_name: 'PreToolUse', tool_call_id: call.id, tool_name: call.function.name, tool_input: call.function.arguments });
           try {
-            result = await executeTool(root, call.function.name, JSON.parse(call.function.arguments), { owner: run.owner, signal: run.controller.signal, approve: proposal => approve(run, proposal) });
+            result = await (execution.executeTool || executeTool)(root, call.function.name, JSON.parse(call.function.arguments), { owner: run.owner, sessionId: execution.sessionId, conversationId: id, signal: run.controller.signal, approve: proposal => execution.approve ? execution.approve(proposal) : approve(run, proposal) });
           } catch (e) { if (run.controller.signal.aborted) throw e; result = { error: redact(e.message).slice(0, 1000) }; }
           onTrace(root, id, { hook_event_name: result?.error ? 'PostToolUseFailure' : 'PostToolUse', tool_call_id: call.id, tool_name: call.function.name, tool_response: result, denied: result?.denied === true });
           run.traceCall = null;
@@ -261,12 +278,13 @@ export function createOpenRouter({ directory, safeStorage, fetchImpl = globalThi
       try {
         if (run.chat) { run.chat.updatedAt = new Date().toISOString(); await save(run.chat); }
       } finally {
-        active.delete(root);
+        active.delete(runKey);
+        execution.signal?.removeEventListener('abort', abort);
         try { if (run.chat) { onTrace(root, run.chat.id, { hook_event_name: 'Stop' }); emit(run); } } finally { run.finish(); }
       }
     }
   }
-  return { pin, remove, purgeStale, modelPreference, status, saveKey, removeKey, models, list, create, get: async (root, id) => view(await load(root, id)), send, decide, stop,
-    isRunning: root => active.has(root), get busy() { return active.size > 0; },
-    stopOwner(owner) { for (const [root, run] of active) if (run.owner === owner) stop(root, owner); } };
+  return { pin, remove, purgeStale, releaseBackground, modelPreference, status, saveKey, removeKey, models, list, create, get: async (root, id) => view(await load(root, id)), send, decide, stop,
+    isRunning: root => !!activeFor(root), isManualRunning: root => manualActive(root), get busy() { return active.size > 0; },
+    stopOwner(owner) { for (const run of active.values()) if (run.owner === owner) stop(run.root, owner, run.chatId); } };
 }

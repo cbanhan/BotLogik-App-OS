@@ -1,0 +1,21 @@
+.collab-inspector { background:#191e26; color:#edf0f5; border:1px solid #47515e; border-radius:12px; padding:20px; width:min(760px,94vw); max-height:90vh; overflow:auto; box-shadow:0 20px 70px #0008; }
+.collab-inspector::backdrop { background:#0008; }
+.collab-inspector header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
+.collab-inspector h2 {font-size:19px; font-weight:650;}
+.collab-inspector h3 {font-size:14px; font-weight:600; margin:16px 0 8px;}
+.collab-inspector p {font-size:13px; line-height:1.6; overflow-wrap:anywhere; white-space:pre-wrap;}
+.collab-inspector .ci-meta {color:#b5c0d0; font-size:12px; margin:8px 0;}
+.ci-task-row {display:flex; width:100%; text-align:left; justify-content:space-between; gap:14px; margin:8px 0;}
+.ci-task-row span {min-width:0; overflow-wrap:anywhere;}
+.ci-task-row small {flex-shrink:0;}
+.ci-messages {display:grid; gap:10px;}
+.ci-message {border-left:3px solid #6788a7; background:#222a35; padding:10px 12px; border-radius:0 6px 6px 0;}
+.ci-message small {color:#b3c7d9; font-size:11px;}
+.ci-message p {margin-top:6px;}
+.ci-actions {display:flex; gap:8px; flex-wrap:wrap; margin:14px 0;}
+.ci-error {color:#ffb7b7;}
+.ci-status {display:inline-block; font-size:12px; border:1px solid #5f7387; background:#273b4b; padding:4px 8px; border-radius:5px;}
+.ci-alert {border:1px solid #a08756; background:#3c3323; padding:12px; border-radius:8px; margin:12px 0;}
+.ci-alert pre {white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:240px; overflow:auto;}
+.ci-reply label {display:block; font-size:13px; margin:10px 0;}
+.ci-reply textarea {min-height:90px; resize:vertical; margin:8px 0;}

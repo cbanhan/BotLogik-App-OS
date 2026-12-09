@@ -145,3 +145,14 @@ test('community builds never check or download updates, including silent startup
   assert.equal(f.calls.quit, 0);
   assert.equal(f.prompts.at(-1).message, 'Updates are disabled for this build.');
 });
+
+test('update install waits for a prior graceful shutdown guard', async () => {
+  const f = fixture();
+  f.updater.emit('update-downloaded');
+  await f.updates.install();
+  f.app.emit('will-quit', { defaultPrevented: true, preventDefault() {} });
+  assert.equal(f.calls.install, 0);
+  assert.equal(f.updates.installing, true);
+  f.app.emit('will-quit', { defaultPrevented: false, preventDefault() {} });
+  assert.equal(f.calls.install, 1);
+});

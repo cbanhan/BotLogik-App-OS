@@ -29,10 +29,19 @@ The server binds to `127.0.0.1` on an ephemeral port, rejects browser Origin hea
 
 Paths must be relative, existing supported text files within that session’s workspace. Traversal, symlinks, secret/dependency paths excluded by local-tool policy, Global File Ignores, unsupported/binary files, files over the editor limit, and invalid ranges are rejected. Up to 20 ranges per file are accepted.
 
-Navigation succeeds only after the owning renderer acknowledges the displayed result. It cannot change workspaces: if the user is elsewhere, the assistant receives an error. A workspace switch, cancellation, window closure, or timeout stops remaining navigation; already opened tabs stay open. Concurrent navigation requests fail explicitly. No file writes or shell execution are exposed by the MCP server.
+Navigation succeeds only after the owning renderer acknowledges the displayed result. It cannot change workspaces: if the user is elsewhere, the assistant receives an error. A workspace switch, cancellation, window closure, or timeout stops remaining navigation; already opened tabs stay open. Concurrent navigation requests fail explicitly. The navigation tool exposes no file writes or shell execution. The same authenticated transport now also carries scoped collaboration tools; see below.
 
 ## Validation
 
 `npm test` covers the shared contract, launch configuration, authenticated MCP discovery/calls, token revocation, cancellation, acknowledgement ownership, timeouts, and OpenRouter result routing. `npm run test:app-control` runs an isolated Electron/Monaco test with synthetic files, including a 500-line document, multiple tabs/ranges, scrolling, clearing, drafts, expiration, and workspace isolation. Workspace and OpenRouter smoke tests cover adjacent behavior.
 
 Development validation also confirmed an isolated Claude Code 2.1.332 MCP health check and Codex 0.174.0 parsing of the launch-only server configuration. No live model prompts or signed-release verification were performed; model tool selection and user-specific MCP policy remain provider-controlled.
+
+
+## Collaboration tools on the same connection
+
+New/resumed manual sessions also discover their authorized collaborator tools. Workers receive separate task/attempt-scoped tokens and do not receive `show_files`. Collaboration requests, waits, and replies run in the main process without requiring the worker workspace to be visible. The visible-workspace and renderer-acknowledgement restrictions above still apply to editor navigation.
+
+Claude receives launch-only appended collaborator guidance. Codex receives a visible launch/resume setup prompt, preserving its existing developer configuration. Live roster edits are available through `list_collaborators`; BotLogik never injects input into an already running terminal. Native OpenRouter dispatches equivalent collaboration tools directly.
+
+Cancelling an MCP wait or disconnecting its caller ends that pending wait, not the durable task. Use explicit task cancellation to stop work. Scoped worker tools can report questions/results and publish bounded artifacts; these do not grant arbitrary filesystem or shell authority. See [Agent collaboration](collaboration.md) for permissions, lifecycle, capability baselines, and validation boundaries.

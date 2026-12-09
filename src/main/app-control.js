@@ -12,7 +12,7 @@ export function appControlArgs(provider, url) {
 }
 
 // Stateless Streamable HTTP: no SSE stream, subscriptions, or persistent MCP session.
-export function createAppControlBridge({ execute }) {
+export function createAppControlBridge({ execute, toolsFor = () => appTools, instructionsFor = () => 'Use show_files when the user asks to open a file or see your implementation in BotLogik.', executeTool }) {
   const sessions = new Map();
   let server, starting;
   async function start() {
@@ -28,7 +28,7 @@ export function createAppControlBridge({ execute }) {
         try {
           for await (const chunk of req) {
             body += chunk;
-            if (Buffer.byteLength(body) > 32768) { res.writeHead(413).end(); return; }
+            if (Buffer.byteLength(body) > 262144) { res.writeHead(413).end(); return; }
           }
           message = JSON.parse(body);
           if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string' || Array.isArray(message)) throw new Error('Invalid JSON-RPC request.');
@@ -38,24 +38,32 @@ export function createAppControlBridge({ execute }) {
           if (message.method === 'notifications/cancelled') record.calls.get(message.params?.requestId)?.abort();
           res.writeHead(202).end(); return;
         }
-        const reply = result => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, ...result }));
-        if (message.method === 'initialize') return reply({ result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'BotLogik', version: '1.0.0' }, instructions: 'Use show_files when the user asks to open a file or see your implementation in BotLogik.' } });
+        const reply = result => { if (!res.destroyed && !res.writableEnded) res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, ...result })); };
+        if (message.method === 'initialize') return reply({ result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'BotLogik', version: '1.0.0' }, instructions: await instructionsFor(record.context) } });
         if (message.method === 'ping') return reply({ result: {} });
-        if (message.method === 'tools/list') return reply({ result: { tools: appTools } });
+        if (message.method === 'tools/list') return reply({ result: { tools: await toolsFor(record.context) } });
         if (message.method !== 'tools/call') return reply({ error: { code: -32601, message: 'Method not found' } });
         if (record.calls.has(message.id)) return reply({ error: { code: -32600, message: 'Request ID is already active.' } });
+        if (record.calls.size >= 32) return reply({ error: { code: -32000, message: 'Too many active tool calls.' } });
         const call = new AbortController();
+        const disconnected = () => { if (!res.writableEnded) call.abort(); };
+        res.once('close', disconnected);
         record.calls.set(message.id, call);
         try {
-          if (message.params?.name !== 'show_files') throw new Error('Unknown app tool.');
-          const result = await execute(record.context, message.params.arguments, AbortSignal.any([record.controller.signal, call.signal]));
+          const name = message.params?.name;
+          if (!(await toolsFor(record.context)).some(tool => tool.name === name)) throw new Error('Unknown app tool.');
+          const signal = AbortSignal.any([record.controller.signal, call.signal]);
+          const result = name === 'show_files'
+            ? await execute(record.context, message.params.arguments, signal)
+            : await executeTool(record.context, name, message.params.arguments, signal);
           reply({ result: { content: [{ type: 'text', text: JSON.stringify(result) }] } });
         } catch (error) { reply({ result: { isError: true, content: [{ type: 'text', text: error.message }] } }); }
-        finally { record.calls.delete(message.id); }
+        finally { record.calls.delete(message.id); res.removeListener('close', disconnected); }
       });
       server.requestTimeout = 10000;
       server.headersTimeout = 10000;
-      server.maxConnections = 32;
+      // Leave connection capacity for worker reports while up to 32 waits are open.
+      server.maxConnections = 128;
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
       server.unref();
       return `http://127.0.0.1:${server.address().port}/mcp`;

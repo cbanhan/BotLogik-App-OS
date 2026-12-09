@@ -22,6 +22,7 @@
               <i data-lucide="layout-dashboard" class="h-4 w-4"></i>
               <span>Home</span>
             </button>
+            <button id="btn-office" class="flex items-center gap-2 rounded px-2 py-1.5 text-[13px] text-mute hover:bg-white/5 hover:text-text" aria-label="Open agent office"><i data-lucide="building-2" class="h-4 w-4"></i><span>Office</span></button><button id="office-attention-count" type="button" class="collab-summary-badge rounded px-2 py-1.5 text-[12px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber" aria-label="View items needing attention" hidden></button>
           </div>
 
           <div class="space-y-1 p-3 text-[15px]">
@@ -151,7 +152,7 @@
                 <button id="attach-images" class="workspace-control flex items-center gap-1.5" title="Attach images"><i data-lucide="image-plus" class="h-4 w-4"></i><span>Images</span></button>
                 <button id="insert-path" class="workspace-control flex items-center gap-1.5" title="Add a file or folder path to the prompt" aria-label="Add file or folder path"><i data-lucide="folder-input" class="h-4 w-4"></i><span>Path</span></button>
                 <button id="images-paste" class="workspace-control" title="Paste screenshot (Cmd/Ctrl+Shift+V)" aria-label="Paste screenshot"><i data-lucide="clipboard-paste" class="h-4 w-4"></i></button>
-                <button id="terminal-end-session" class="workspace-control hidden mr-2 flex items-center gap-1.5" title="Stop this session and return to the agent choices" aria-label="End Session">
+                <button id="terminal-end-session" class="workspace-control hidden mr-2 flex items-center gap-1.5" title="Stop this session and its collaboration workers, then return to the agent choices" aria-label="End Session">
                   <i data-lucide="square" class="h-4 w-4"></i><span>End Session</span>
                 </button>
                 <button id="toggle-explorer" class="workspace-control" title="Toggle file explorer" aria-label="Toggle file explorer"><i data-lucide="folder-tree" class="h-4 w-4"></i></button>
@@ -167,7 +168,7 @@
               </div>
             </div>
 
-            <div id="workspace-panes" class="flex min-h-0 min-w-0 flex-1 overflow-hidden" data-layout="split" data-editor="files">
+            <div id="workspace-panes" class="flex min-h-0 min-w-0 flex-1 overflow-hidden" data-layout="agent" data-editor="files">
             <!-- files pane -->
             <div id="pane-files" class="work-surface flex min-w-0 min-h-0">
               <!-- file list -->
@@ -912,8 +913,14 @@
       import { activityStatusInfo, isCurrentActivity } from './activity-status';
       import { setupCreateAgent } from './create-agent';
       import { setupChatModels } from './chat-models.js';
+      import { createCollaborationState, taskActive, taskNeedsAttention } from './collaboration-state.js';
+      import { setupCollaborators } from './collaborators.js';
+      import { setupCollaborationInspector } from './collaboration-inspector.js';
+      import { setupOffice } from './office.js';
+      import { projectOfficeActivity } from './office-activity.js';
       import { setupToolTraces } from './tool-traces.js';
       import { setupProviderErrors } from './provider-errors.js';
+      import './provider-errors.css';
       import { setupOpenRouter } from './openrouter-chat';
       import { setupLaunchGridHighlight } from './launch-grid';
       import { setupImageAttachments } from './image-attachments';
@@ -943,6 +950,9 @@
       };
 
       let agents = [];
+      const collaborationState = createCollaborationState();
+      let collaboratorsPanel, collaborationInspector, officeView, removeCollaborationListener;
+      let disposeCollaborationState = () => {};
       let recentSessions = [];
       let historyLoading = null;
       let historyRefreshRequested = false;
@@ -1238,6 +1248,9 @@
       const terminalViewsByAgent = new Map();
       const runtimeStatusByAgent = new Map();
       const activityByAgent = new Map();
+      const officeStartingAgents = new Map();
+      const officeSessionMetadata = new Map();
+      let collaborationLoadError = '';
       const openRouterActivity = new Map();
       const terminalProviderByAgent = new Map();
       let cronSchedulesByAgent = new Map();
@@ -2104,6 +2117,7 @@
         providerErrors?.render();
         toolTracesPanel?.sync();
         chatModelPicker?.sync();
+        collaboratorsPanel?.sync();
         const blocked = renderScheduledRunBlocker(activeAgentId);
         const routerVisible = openRouterChat?.sync(agentById(activeAgentId), blocked);
         endSessionButton.classList.toggle('hidden', Boolean(routerVisible) || !terminalSessionsByAgent.has(activeAgentId));
@@ -2121,6 +2135,7 @@
       }
 
       function renderRuntimeStatus(agentId) {
+        updateOfficeIndicator();
         if (activeAgentId === agentId) {
           const agent = agentById(agentId);
           const info = effectiveStatusInfo(agent);
@@ -2183,6 +2198,8 @@
 
       // ── render sidebar ────────────────────────────────────────────
       function renderAgentList() {
+        officeView?.render();
+        collaboratorsPanel?.sync();
         const favorites = document.getElementById('favorite-agent-list');
         const list = document.getElementById('agent-list');
         const activeCount = agents.filter(agent => effectiveStatus(agent) === 'running').length;
@@ -2232,6 +2249,13 @@
               <i data-lucide="trash-2" class="h-3.5 w-3.5"></i>
             </button>`;
 
+          const backgroundTasks = collaborationState.get().tasks.filter(task => task.targetAgentId === agent.id && taskActive(task));
+          if (backgroundTasks.length) {
+            const badge = document.createElement('button'); badge.className = 'collab-summary-badge';
+            badge.textContent = `+${backgroundTasks.length}`; badge.title = `${backgroundTasks.length} background collaboration sessions`;
+            badge.setAttribute('aria-label', badge.title); badge.onclick = event => { event.stopPropagation(); officeView?.showTasks(agent.id); };
+            row.querySelector('.favorite-btn').before(badge);
+          }
           row.addEventListener('click', e => {
             if (suppressSidebarClick) return;
             if (e.target.closest('.duplicate-btn') || e.target.closest('.favorite-btn') || e.target.closest('.remove-btn')) return;
@@ -2611,9 +2635,12 @@
       // ── tab state ─────────────────────────────────────────────────
       let activeTab = 'files';
       const workspacePanes = document.getElementById('workspace-panes');
-      let workspacePrefs = { layout: 'split', explorer: true, agents: true, filesRatio: 0.6, explorerRatio: 0.2 };
+      let workspacePrefs = { layout: 'agent', explorer: true, agents: true, filesRatio: 0.6, explorerRatio: 0.2 };
       try { workspacePrefs = { ...workspacePrefs, ...JSON.parse(localStorage.getItem('botlogik.workspace') || '{}') }; } catch {}
-      if (!['split', 'agent', 'editor'].includes(workspacePrefs.layout)) workspacePrefs.layout = 'split';
+      // Pane sizes persist; opening the app always starts in Agent Only.
+      // Dev/Split/Editor remain deliberate choices within the current workspace.
+      workspacePrefs.layout = 'agent';
+      workspacePrefs.agents = true;
       workspacePrefs.filesRatio = Math.max(0.35, Math.min(0.75, Number(workspacePrefs.filesRatio) || 0.6));
       workspacePrefs.explorerRatio = Math.max(0.12, Math.min(0.3, Number(workspacePrefs.explorerRatio) || 0.2));
 
@@ -4269,6 +4296,8 @@
 
       // ── open / terminal helpers ───────────────────────────────────
       function setView(view) {
+        officeView?.setVisible(view === 'office');
+        document.getElementById('btn-office').setAttribute('aria-current', view === 'office' ? 'page' : 'false');
         viewNewRun.classList.toggle('hidden', view !== 'new-run');
         viewNewRun.classList.toggle('flex',   view === 'new-run');
         viewChat.classList.toggle('hidden',   view !== 'chat');
@@ -4321,9 +4350,8 @@
           view.terminal.clear();
         }
 
-        const preferredLayout = workspacePrefs.layout;
         switchTab(activeTab);
-        setWorkspaceLayout(preferredLayout);
+        setWorkspaceLayout('agent');
         setView('chat');
         refreshConversationHistory();
         renderAgentList();
@@ -4405,6 +4433,7 @@
       }
 
       function renderScheduledRunViews(agentId) {
+        officeView?.render();
         renderRecentSessions();
         if (!agentId || scheduledRunsModal.classList.contains('hidden')) return;
         if (scheduledRunsModal.dataset.agentId !== agentId) return;
@@ -4846,8 +4875,10 @@
         if (runtimeStatusByAgent.get(agentId) === 'running') return;
         const view = terminalView(agent.id);
         try {
+          officeStartingAgents.set(agent.id, 'scheduled'); officeView?.render();
           const session = await window.botlogik?.terminal?.startManaged?.(agent.id, agent.path, cronSchedulesByAgent.get(agentId)?.provider || 'claude', 'prompt', message, null, runId, cronSchedulesByAgent.get(agentId)?.model || '', cronSchedulesByAgent.get(agentId)?.reasoningEffort || 'medium');
           if (!session?.sessionId) return;
+          if (!session.reused) officeSessionMetadata.set(agent.id, { startedAt: new Date().toISOString(), ...(typeof message === 'string' ? { description: message } : {}) });
           activityByAgent.set(agent.id, session.activity || null);
           terminalSessionsByAgent.set(agent.id, session.sessionId);
           terminalAgentsBySession.set(session.sessionId, agent.id);
@@ -4855,6 +4886,7 @@
           setRuntimeStatus(agent.id, 'running');
           cronLaunchedSessions.add(session.sessionId);
           cronSessionByAgent.set(agent.id, session.sessionId);
+          officeStartingAgents.delete(agent.id); officeView?.render();
           renderHomeSchedules();
           if (runId) cronRunBySession.set(session.sessionId, runId);
           flushTerminalEvents(session.sessionId);
@@ -4882,7 +4914,7 @@
             } catch (updateError) { console.warn('Could not record failed scheduled run', updateError); }
           }
           return;
-        }
+        } finally { officeStartingAgents.delete(agent.id); officeView?.render(); }
       }
 
       async function stopCronRun(agentId) {
@@ -5043,6 +5075,7 @@
         renderScheduledRunBlocker(agent.id);
         terminalProviderByAgent.delete(agent.id);
         activityByAgent.delete(agent.id);
+        officeSessionMetadata.delete(agent.id);
         setRuntimeStatus(agent.id, 'idle');
 
         const view = terminalView(agent.id);
@@ -5074,10 +5107,12 @@
         const previousSessionId = terminalSessionsByAgent.get(agent.id);
         const modelChoice = mode === 'resume' ? undefined : chatModelPicker?.launchSelection(agent.id, agentName);
         try {
+          if (agentName !== 'terminal') { officeStartingAgents.set(agent.id, 'manual'); officeView?.render(); }
           const session = agentName === 'terminal'
             ? await window.botlogik.terminal.start(agent.id, agent.path)
             : await window.botlogik.terminal.startManaged(agent.id, agent.path, agentName, mode, undefined, conversationId, undefined, modelChoice?.model, modelChoice?.reasoningEffort);
           if (!session?.sessionId) return;
+          officeStartingAgents.delete(agent.id);
           if (mode !== 'resume') chatModelPicker?.didLaunch(agent.id, agentName);
           if (!session.reused) {
             if (previousSessionId) {
@@ -5086,6 +5121,7 @@
             }
             view.terminal.reset();
           }
+          if (!session.reused) officeSessionMetadata.set(agent.id, { startedAt: new Date().toISOString() });
           activityByAgent.set(agent.id, session.activity || null);
           terminalSessionsByAgent.set(agent.id, session.sessionId);
           terminalAgentsBySession.set(session.sessionId, agent.id);
@@ -5136,7 +5172,7 @@
           setRuntimeStatus(agent.id, 'stopped');
           updateLaunchOverlay();
           view.terminal.writeln(`\x1b[31m[failed to start ${agentName} · ${error.message || error}]\x1b[0m`);
-        }
+        } finally { officeStartingAgents.delete(agent.id); officeView?.render(); }
       }
 
       function showToast(message) {
@@ -5287,7 +5323,7 @@
         document.getElementById('home-schedules-section').classList.toggle('hidden', rows.length === 0);
         const list = document.getElementById('home-schedules');
         list.replaceChildren();
-        (homeShowAllSchedules ? rows : rows.slice(0, 5)).forEach(({ agent, schedule, next }) => {
+        (homeShowAllSchedules ? rows : rows.slice(0, 10)).forEach(({ agent, schedule, next }) => {
           const running = hasActiveScheduledRun(agent.id);
           const paused = schedule.enabled === false;
           const row = document.createElement('button');
@@ -5307,7 +5343,7 @@
           list.appendChild(row);
         });
         const more = document.getElementById('home-schedules-more');
-        more.classList.toggle('hidden', rows.length <= 5);
+        more.classList.toggle('hidden', rows.length <= 10);
         more.textContent = homeShowAllSchedules ? 'Show less' : `View all ${rows.length}`;
         more.setAttribute('aria-expanded', String(homeShowAllSchedules));
       }
@@ -5449,6 +5485,14 @@
       }, 15000);
       window.addEventListener('focus', refreshConversationHistory);
 
+      function showOffice() {
+        if (!confirmRuntimeDiscardIfDirty()) return false;
+        workspaceNavigationEpoch++;
+        setView('office');
+        return true;
+      }
+      document.getElementById('btn-office').addEventListener('click', () => officeView?.showTasks());
+      document.getElementById('office-attention-count').addEventListener('click', () => officeView?.showAttention());
       document.getElementById('btn-home').addEventListener('click', showNewRun);
       document.getElementById('btn-connect-agent').addEventListener('click', connectNewAgent);
       document.getElementById('home-empty-connect').addEventListener('click', connectNewAgent);
@@ -5791,6 +5835,11 @@
         removeTerminalExitListener?.();
         removeTerminalActivityListener?.();
         removeCronFireListener?.();
+        removeCollaborationListener?.();
+        disposeCollaborationState();
+        officeView?.dispose();
+        collaboratorsPanel?.dispose();
+        collaborationInspector?.dispose();
         starterSubmitStates.clear();
         starterInitTimers.forEach(timer => clearTimeout(timer));
         starterInitTimers.clear();
@@ -5863,7 +5912,20 @@
           : { provider: terminalProviderByAgent.get(activeAgentId), conversationId: activityByAgent.get(activeAgentId)?.conversationId },
         onResize: () => requestAnimationFrame(fitWorkspaceSurfaces)
       });
+      let devErrorToggle = null;
+      if (import.meta.env.DEV) {
+        const panel = document.createElement('section'); panel.id = 'settings-development'; panel.className = 'rounded-lg border border-white/[.08] bg-white/[.025] p-4';
+        const heading = document.createElement('h4'); heading.textContent = 'Development'; panel.append(heading);
+        const label = document.createElement('label'); label.className = 'dev-error-preview-control';
+        devErrorToggle = document.createElement('input'); devErrorToggle.type = 'checkbox'; devErrorToggle.id = 'settings-provider-error-preview';
+        const text = document.createElement('span'); text.textContent = 'Preview provider error'; label.append(devErrorToggle, text); panel.append(label);
+        const help = document.createElement('p'); help.className = 'text-[12px] text-mute'; help.textContent = 'Show a synthetic sign-in error. No provider calls or saved error history.'; panel.append(help);
+        document.getElementById('openrouter-settings').before(panel);
+        devErrorToggle.onchange = () => providerErrors.setPreview(devErrorToggle.checked);
+      }
       providerErrors = setupProviderErrors({ currentAgent: () => activeAgentId,
+        previewEnabled: import.meta.env.DEV,
+        onPreviewChanged: enabled => { if (devErrorToggle) devErrorToggle.checked = enabled; },
         viewTools: () => toolTracesPanel.showFailed(),
         viewTerminal: () => {
           if (openRouterChat?.isOpen(activeAgentId)) { showToast('End the OpenRouter session to view terminal output.'); return; }
@@ -5888,6 +5950,62 @@
           renderRuntimeStatus(agentId);
         }
       });
+      const collaborationApi = window.botlogik?.collaboration;
+      collaborationInspector = setupCollaborationInspector({ api: collaborationApi, state: collaborationState, agents: () => agents,
+        openWorkspace: openAgentNewChat, followTask: taskId => officeView.follow(taskId), openTaskRoom: agentId => officeView.showTasks(agentId), toast: showToast });
+      officeView = setupOffice({ state: collaborationState, agents: () => agents,
+        manualStatus: id => effectiveStatusInfo(agentById(id)).label,
+        manualActivity: officeAgentActivity,
+        inspect: taskId => collaborationInspector.show(taskId),
+        openWorkspace: openAgentNewChat, onOpen: showOffice });
+      collaboratorsPanel = setupCollaborators({ api: collaborationApi, state: collaborationState, agents: () => agents,
+        currentAgent: () => agentById(activeAgentId), showTasks: id => officeView.showTasks(id), toast: showToast });
+      function officeAgentActivity(id) {
+        const router = openRouterActivity.get(id);
+        const metadata = router ? openRouterChat?.officeMetadata?.(id) : officeSessionMetadata.get(id);
+        return projectOfficeActivity({
+          ...metadata,
+          ...(!router && runtimeStatusByAgent.get(id) !== 'running' ? { startedAt: undefined } : {}),
+          processStatus: runtimeStatusByAgent.get(id) || 'idle', activity: activityByAgent.get(id), router: router ? { ...router, error: metadata?.error } : null,
+          starting: officeStartingAgents.has(id), scheduled: cronSessionByAgent.has(id) || officeStartingAgents.get(id) === 'scheduled'
+        });
+      }
+      function updateOfficeIndicator() {
+        const attention = collaborationState.get().tasks.filter(taskNeedsAttention).length + agents.filter(agent => ['waiting', 'approval', 'error'].includes(officeAgentActivity(agent.id).status)).length;
+        const button = document.getElementById('btn-office'), badge = document.getElementById('office-attention-count');
+        badge.textContent = collaborationLoadError ? '!' : String(attention);
+        badge.hidden = !collaborationLoadError && attention === 0;
+        badge.title = collaborationLoadError ? `${attention} need attention. ${collaborationLoadError}` : `${attention} need attention`;
+        badge.setAttribute('aria-label', `View attention items. ${attention} need attention.${collaborationLoadError ? ` ${collaborationLoadError}` : ''}`);
+        button.title = 'Open agent office';
+        button.setAttribute('aria-label', 'Open agent office');
+      }
+      disposeCollaborationState = collaborationState.subscribe(() => {
+        updateOfficeIndicator();
+        renderAgentList();
+      });
+      updateOfficeIndicator();
+      if (collaborationApi) {
+        const collaborationFailure = message => {
+          collaborationLoadError = message;
+          officeView.error(message);
+          updateOfficeIndicator();
+          showToast(message);
+        };
+        const receiveCollaboration = snapshot => {
+          if (snapshot?.error || snapshot?.storageError) { collaborationFailure(String(snapshot.error?.message || snapshot.storageError || snapshot.error)); return; }
+          const valid = snapshot && Number.isSafeInteger(snapshot.revision) && snapshot.revision >= 0 && Array.isArray(snapshot.relationships) && Array.isArray(snapshot.tasks);
+          if (!valid) { collaborationFailure('Could not load collaborations: invalid runtime snapshot.'); return; }
+          if (collaborationState.apply(snapshot) || snapshot.revision === collaborationState.get().revision) {
+            collaborationLoadError = ''; officeView.error(''); updateOfficeIndicator();
+          }
+        };
+        removeCollaborationListener = collaborationApi.onChanged(receiveCollaboration);
+        collaborationApi.snapshot().then(receiveCollaboration).catch(error => collaborationFailure(`Could not load collaborations: ${error.message || error}`));
+      } else {
+        collaborationLoadError = 'Collaboration runtime is unavailable in this session.';
+        officeView.error(collaborationLoadError); updateOfficeIndicator();
+      }
       initAgents();
 
     </script>

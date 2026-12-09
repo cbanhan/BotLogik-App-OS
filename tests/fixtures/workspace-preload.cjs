@@ -5,6 +5,7 @@ let traceChanged;
 let globalIgnoredNames = [];
 let claudeCatalogError = '';
 let claudeCatalog = [{id:'',label:'Claude default',efforts:['low','medium','high']},{id:'sonnet',label:'Sonnet current',efforts:['low','medium','high']},{id:'opus',label:'Opus current',efforts:['low','medium','high']}];
+const openrouterEnds = [];
 const openrouterMock = (() => {
 const chats = new Map();
 const modelPreferences = new Map();
@@ -50,6 +51,7 @@ return {
  },
  decide: async r => {pending.get(r.path)?.(r.allowed);pending.delete(r.path);},
  stop: async r => {pending.get(r.path)?.(false);pending.delete(r.path);},
+ endSession: async r => {openrouterEnds.push({...r});pending.get(r.path)?.(false);pending.delete(r.path);return {stopped:true};},
  onChanged: callback => {listener=callback;return()=>{};}
 };
 
@@ -65,6 +67,7 @@ const historyLaunches = [];
 let modelSession = null, modelLaunches = [], modelPrepared = [], modelBusy = false;
 const modelDefaults = () => JSON.parse(sessionStorage.getItem('test.modelDefaults') || '{}');
 const modelCatalog = () => ({claude:claudeCatalog,claudeError:claudeCatalogError,codex:[{id:'test-codex',label:'GPT Test 5.5',efforts:['low','medium','high','xhigh']}]});
+let activityListener, mockActivity;
 let starts = 0, stops = 0, output, exit, launchFailure = '', earlyExit = false;
 let imageId = 0, insertedImages = [];
 const info = path => ({ kind: 'file', path, name: path.split('/').at(-1), relativePath: path.split('/').at(-1), depth: 0, ext: 'md', size: contents.get(path).length, sizeLabel: `${contents.get(path).length} B`, modifiedMs: stamps.get(path), modifiedLabel: 'just now', previewable: true });
@@ -72,7 +75,35 @@ const createdRequests = [];
 let showFilesListener, cancelFilesListener;
 const navigationResults = [];
 const insertedPaths = [];
+const collaborationMock = (() => {
+ let snapshot = {revision:0,relationships:[],tasks:[]}, listener, sequence = 0, calls=[], defer=false, savedWaiters=[], instruction='agent.md';
+ const copy = value => JSON.parse(JSON.stringify(value));
+ const emit = () => {snapshot.revision++;listener?.(copy(snapshot));};
+ return {
+  snapshot:async()=>copy(snapshot), onChanged:callback=>{listener=callback;return()=>{listener=null;};},
+  catalogInstruction:value=>{instruction=value;},
+  catalog:async()=>({available:!!instruction,models:[{id:'test-model',label:'Test model',efforts:['medium','high']}],instructionFile:instruction,reason:instruction?'':'No instruction file found. Add CLAUDE.md, agent.md, or agents.md to the collaborator root.'}),
+  listRelationships:async({agentId})=>copy(snapshot.relationships.filter(r=>r.callerAgentId===agentId)),
+  deferSave:value=>{defer=value;if(!value){for(const resolve of savedWaiters)resolve();savedWaiters=[];}},
+  saveRelationship:async input=>{if(defer)await new Promise(resolve=>savedWaiters.push(resolve));const value={...input,id:input.id||`relationship-${++sequence}`,revision:(input.revision||0)+1};snapshot.relationships=snapshot.relationships.filter(r=>r.id!==value.id);snapshot.relationships.push(value);calls.push({type:'save',value});emit();return copy(value);},
+  removeRelationship:async({id})=>{snapshot.relationships=snapshot.relationships.filter(r=>r.id!==id);emit();},
+  pin:async({taskId,pinned})=>{snapshot.tasks.find(t=>t.id===taskId).pinned=pinned;emit();},
+  removeTask:async({taskId})=>{snapshot.tasks=snapshot.tasks.filter(t=>t.id!==taskId);emit();},
+  getTask:async({taskId})=>copy(snapshot.tasks.find(t=>t.id===taskId)),
+  reply:async input=>{calls.push({type:'reply',...input});const t=snapshot.tasks.find(t=>t.id===input.taskId);t.messages.push({id:'human-reply',kind:'reply',content:input.content,sender:{role:'user'},createdAt:new Date().toISOString()});t.status='working';emit();},
+  cancel:async({taskId})=>{calls.push({type:'cancel',taskId});snapshot.tasks.find(t=>t.id===taskId).status='cancelled';emit();},
+  retry:async({taskId})=>{calls.push({type:'retry',taskId});snapshot.tasks.find(t=>t.id===taskId).status='queued';emit();},
+  decide:async input=>{calls.push({type:'decide',...input});snapshot.tasks.find(t=>t.id===input.taskId).approval.status='resolved';emit();},
+  recovery:async input=>{calls.push({type:'recovery',...input});return {message:'Synthetic sign-in guidance'};},
+  openArtifact:async input=>{calls.push({type:'artifact',...input});return {name:'report.md',mime:'text/plain',content:'<script>not executable</script> Verified source notes.'};},
+  tasks:tasks=>{snapshot.tasks=copy(tasks);emit();},
+  raw:value=>listener?.(copy(value)),
+  calls:()=>copy(calls),
+  state:()=>copy(snapshot)
+ };
+})();
 contextBridge.exposeInMainWorld('botlogik', {
+ collaboration: collaborationMock,
  openrouter: openrouterMock,
  appControl: { onShowFiles: callback => { showFilesListener = callback; }, onCancel: callback => { cancelFilesListener = callback; }, result: result => navigationResults.push(result) },
  chatModels: {
@@ -113,6 +144,11 @@ contextBridge.exposeInMainWorld('botlogik', {
  },
  clipboard: {writeText:()=>{}},
  references: { insertPath: async (agentId,path) => {const text=' '+JSON.stringify(path)+' ';insertedPaths.push({agentId,path,text});return {text};} },
+ scheduledState: {
+  status: async () => ({exists:true,files:{'router.md':{exists:true,wordCount:3}},warnings:[],runs:[]}),
+  initialize: async () => ({exists:true,files:{'router.md':{exists:true,wordCount:3}},warnings:[],runs:[]}),
+  read: async () => ({content:'# Synthetic runtime\n',size:20,modifiedMs:1})
+ },
  sessions: { list: async () => historySnapshot.sessions, history: async () => historySnapshot }, cron: { models: async () => ({claude:claudeCatalog,claudeError:claudeCatalogError,codex:[{id:'test-codex',label:'GPT Test 5.5',efforts:['low','medium','high','xhigh']}]}), save: async schedule => {schedules=[schedule];return schedules;}, list: async () => schedules, runsList: async () => [] },
  files: {
   list: async root => [...contents.keys()].filter(path => path.startsWith(root+'/') && !path.slice(root.length+1).split('/').some(name => globalIgnoredNames.includes(name))).map(info),
@@ -127,12 +163,15 @@ contextBridge.exposeInMainWorld('botlogik', {
  traces: { list: async r => ({sessions: traceSessions.get(r.agentId) || [], storageError:''}), clear: async r => {traceSessions.set(r.agentId,(traceSessions.get(r.agentId)||[]).filter(s=>s.id!==r.id));traceChanged?.();}, onChanged: callback => {traceChanged=callback;return ()=>{};} },
  terminal: {
   start: async (agentId, cwd) => { shellLaunches.push({agentId,cwd}); output?.({sessionId:'mock-shell',data:'Shell ready\r\n'}); return {sessionId:'mock-shell'}; },
-  startManaged: async (agentId,cwd,provider,mode,prompt,conversationId,runId,model,reasoningEffort) => {starts++; historyLaunches.push({agentId,provider,mode,conversationId}); const selection=mode==='resume'?null:model===undefined?(modelDefaults()[cwd]?.[provider] || {model:'',reasoningEffort:'default'}):{model,reasoningEffort};modelSession={agentId,provider,token:String(starts),selection};modelLaunches.push({agentId,provider,mode,selection}); if (launchFailure) throw new Error(launchFailure); if (earlyExit) { output?.({sessionId:'mock-session',data:'Synthetic startup failure\r\n'}); exit?.({sessionId:'mock-session',code:1,signal:null}); } return {sessionId:'mock-session'};}, stop: async () => {stops++;modelSession=null;if(historyAfterStop) {historySnapshot=historyAfterStop;historyAfterStop=null;}},
+  startManaged: async (agentId,cwd,provider,mode,prompt,conversationId,runId,model,reasoningEffort) => {starts++; historyLaunches.push({agentId,provider,mode,conversationId}); const selection=mode==='resume'?null:model===undefined?(modelDefaults()[cwd]?.[provider] || {model:'',reasoningEffort:'default'}):{model,reasoningEffort};modelSession={agentId,provider,token:String(starts),selection};modelLaunches.push({agentId,provider,mode,selection}); if (launchFailure) throw new Error(launchFailure); if (earlyExit) { output?.({sessionId:'mock-session',data:'Synthetic startup failure\r\n'}); exit?.({sessionId:'mock-session',code:1,signal:null}); } mockActivity={agentId,sessionId:'mock-session',generation:'fixture-'+starts,sequence:0,state:'session-open'};return {sessionId:'mock-session',activity:{...mockActivity}};}, stop: async () => {stops++;modelSession=null;if(historyAfterStop) {historySnapshot=historyAfterStop;historyAfterStop=null;}},
+  onActivity: callback => {activityListener=callback;return ()=>{activityListener=null;};},
   onExit: callback => {exit=callback;return ()=>{};},
   onOutput: callback => {output=callback;return ()=>{};}, resize: () => {}, input: () => {}
  }
 });
 contextBridge.exposeInMainWorld('workspaceTest', {
+ collaborations:collaborationMock.tasks, collaborationState:collaborationMock.state, collaborationCalls:collaborationMock.calls, collaborationRaw:collaborationMock.raw, collaborationDeferSave:collaborationMock.deferSave, collaborationInstruction:collaborationMock.catalogInstruction,
+ activity: state => {if(!mockActivity)throw Error('Launch a synthetic managed session first.');mockActivity={...mockActivity,state,sequence:mockActivity.sequence+1};activityListener?.({...mockActivity});},
  createdRequests: () => createdRequests,
  insertedPaths: () => insertedPaths,
  history: (snapshot, afterStop = false) => {if(afterStop)historyAfterStop=snapshot;else historySnapshot=snapshot;},
@@ -149,6 +188,7 @@ contextBridge.exposeInMainWorld('workspaceTest', {
  presentation: mode => openrouterMock.presentation(mode),
  traces: (agentId, sessions) => {traceSessions.set(agentId,sessions);traceChanged?.();},
  openrouterFailure: () => openrouterMock.fail(),
+ openrouterEnds: () => openrouterEnds.map(r=>({...r})),
  launchFailure: message => {launchFailure=message;}, earlyExit: value => {earlyExit=value;},
  claudeModels: (models, error = '') => {claudeCatalog=models;claudeCatalogError=error;},
  change: (path, text) => {contents.set(path,text);stamps.set(path,stamps.get(path)+1);},

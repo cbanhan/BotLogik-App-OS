@@ -2,6 +2,27 @@ import { clipboard, contextBridge, ipcRenderer, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('botlogik', {
   platform: process.platform,
+  collaboration: {
+    snapshot: () => ipcRenderer.invoke('collaboration:snapshot'),
+    listRelationships: request => ipcRenderer.invoke('collaboration:listRelationships', request),
+    saveRelationship: request => ipcRenderer.invoke('collaboration:saveRelationship', request),
+    removeRelationship: request => ipcRenderer.invoke('collaboration:removeRelationship', request),
+    getTask: request => ipcRenderer.invoke('collaboration:getTask', request),
+    reply: request => ipcRenderer.invoke('collaboration:reply', request),
+    cancel: request => ipcRenderer.invoke('collaboration:cancel', request),
+    retry: request => ipcRenderer.invoke('collaboration:retry', request),
+    decide: request => ipcRenderer.invoke('collaboration:decide', request),
+    pin: request => ipcRenderer.invoke('collaboration:pin', request),
+    removeTask: request => ipcRenderer.invoke('collaboration:removeTask', request),
+    catalog: request => ipcRenderer.invoke('collaboration:catalog', request),
+    recovery: request => ipcRenderer.invoke('collaboration:recovery', request),
+    openArtifact: request => ipcRenderer.invoke('collaboration:openArtifact', request),
+    onChanged: callback => {
+      const listener = (_event, snapshot) => callback(snapshot);
+      ipcRenderer.on('collaboration:changed', listener);
+      return () => ipcRenderer.removeListener('collaboration:changed', listener);
+    }
+  },
   appControl: {
     onShowFiles: callback => {
       const listener = (_event, request) => callback(request);
@@ -46,6 +67,7 @@ contextBridge.exposeInMainWorld('botlogik', {
     create: request => ipcRenderer.invoke('openrouter:create', request),
     send: request => ipcRenderer.invoke('openrouter:send', request),
     stop: request => ipcRenderer.invoke('openrouter:stop', request),
+    endSession: request => ipcRenderer.invoke('openrouter:endSession', request),
     decide: request => ipcRenderer.invoke('openrouter:decide', request),
     onChanged: callback => {
       const listener = (_event, chat) => callback(chat);

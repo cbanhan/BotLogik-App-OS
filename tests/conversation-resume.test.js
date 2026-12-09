@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { waitForTerminalExit } from '../src/main/conversation-usage.js';
 import { appControlArgs } from '../src/main/app-control.js';
+import { callerContextArgs } from '../src/main/collaboration-providers/caller-context.js';
 import { applyClaudeFocus } from '../src/main/claude-presentation.js';
 import { resumeCommand, validConversationId } from '../src/main/conversation-history.js';
 
@@ -11,7 +12,7 @@ const id = '11111111-1111-4111-8111-111111111111';
 const source = await readFile(new URL('../src/main/main.js', import.meta.url), 'utf8');
 const start = source.indexOf("ipcMain.handle('terminal:start-managed'");
 const end = source.indexOf("ipcMain.on('terminal:input'", start);
-function harness({ existing, saved = { agentId: 'a' }, response = 0, installing = false, reduceToolClutter = false, version = '2.1.311' } = {}) {
+function harness({ existing, saved = { agentId: 'a' }, response = 0, installing = false, reduceToolClutter = false, version = '2.1.311', collaborators = '', backgroundWorker = false } = {}) {
   let handler;
   const launches = [];
   const stopped = [];
@@ -19,9 +20,11 @@ function harness({ existing, saved = { agentId: 'a' }, response = 0, installing 
   const context = {
     appUpdates: { installing }, applyClaudeFocus,
     rememberConversation: async () => {},
+    collaborationConversationKeys: async () => new Set(),
+    callerContextArgs, callerCollaborationContext: async () => collaborators,
     appControl: { prepare: async provider => ({ args: appControlArgs(provider, 'http://127.0.0.1:1234/mcp'), env: {}, dispose() {} }) },
     assertClaudeModelSupported: async () => {}, scheduleModelOptions: () => ({}),
-    openRouter: { isRunning: () => false }, realpath: async path => path,
+    openRouter: { isRunning: () => backgroundWorker, isManualRunning: () => false }, realpath: async path => path,
     ipcMain: { handle(name, callback) { if (name === 'terminal:start-managed') handler = callback; } },
     assertAgentPathMatches: () => '/workspace', existsSync: () => true,
     terminalKey: () => 'terminal', historyAgents: [{ id: 'a' }],
@@ -130,4 +133,12 @@ test('conversation tracking ignores scheduled runs and regular shells', async ()
   assert.equal(records.length, 0);
   await context.rememberConversation(manual, true);
   assert.equal(records[0].conversationId, id);
+});
+
+
+test('background worker does not block manual resume and collaborator guidance is launch-only', async () => {
+  const h = harness({ backgroundWorker: true, collaborators: 'Research is available.' });
+  await h.call();
+  assert.deepEqual(h.launches[0].args.slice(-4), ['--append-system-prompt', 'Research is available.', '--system-prompt-snapshot', 'off']);
+  assert.equal(h.stopped.length, 0);
 });

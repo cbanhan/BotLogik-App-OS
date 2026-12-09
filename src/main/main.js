@@ -1,3 +1,14 @@
+import { createCollaborationStore } from './collaboration-store.js';
+import { createCollaborationManager } from './collaboration-manager.js';
+import { createCollaborationTools } from './collaboration-tools.js';
+import { buildCallerCollaborationContext, detectCollaborationInstructionFile, loadCollaborationInstructions } from './collaboration-context.js';
+import { registerCollaborationIPC } from './collaboration-ipc.js';
+import { probeCollaborationProvider } from './collaboration-providers/capabilities.js';
+import { callerContextArgs } from './collaboration-providers/caller-context.js';
+import { createClaudeProvider } from './collaboration-providers/claude.js';
+import { createCodexProvider } from './collaboration-providers/codex.js';
+import { createOpenRouterProvider } from './collaboration-providers/openrouter.js';
+import { appTools } from '../shared/app-tools.js';
 import { createConversationUsage, applyConversationUsage, waitForTerminalExit } from './conversation-usage.js';
 import { createAppControlBridge, createNavigationRequests } from './app-control.js';
 import { validateShowFiles } from '../shared/app-tools.js';
@@ -31,8 +42,34 @@ const pty = require('node-pty');
 const { autoUpdater } = require('electron-updater');
 let appUpdates;
 let openRouter;
+let collaboration;
+let collaborationTools;
+const collaborationFunctionTools = [];
+const workerFunctionTools = [];
+let collaborationBusy = false;
+let collaborationQuitReady = false;
+let collaborationClosing = false;
+async function callerCollaborationContext(agentId) {
+  if (!collaboration) return '';
+  try { return buildCallerCollaborationContext(await collaboration.listRelationships({ agentId, role: 'caller' })); }
+  catch { return ''; }
+}
+function workerToolContext(input) {
+  return { role: 'worker', agentId: input.task.targetAgentId, sessionId: input.attempt.id,
+    taskId: input.task.id, attemptId: input.attempt.id, root: input.agent.path };
+}
+async function prepareWorkerConnection(input) {
+  return appControl.prepare(input.task.relationshipSnapshot.provider, workerToolContext(input));
+}
 const navigationRequests = createNavigationRequests();
-const appControl = createAppControlBridge({ execute: showAgentFiles });
+const appControl = createAppControlBridge({ execute: showAgentFiles,
+  toolsFor: context => context.role === 'worker' ? (collaborationTools?.toolsFor(context) || []) : [...appTools, ...(collaborationTools?.toolsFor(context) || [])],
+  instructionsFor: async context => [context.role === 'worker' ? 'Use report_collaboration for questions, progress and results on your assigned task.' : 'Use show_files to show workspace files.', await callerCollaborationContext(context.agentId)].filter(Boolean).join('\n'),
+  executeTool: (context, name, args, signal) => {
+    if (!collaborationTools) throw new Error('Collaboration is unavailable.');
+    return collaborationTools.execute(context, name, args, signal);
+  }
+});
 async function showAgentFiles({ owner, agentId, root }, args, signal) {
   const requested = validateShowFiles(args);
   const files = [];
@@ -187,6 +224,7 @@ function getActivityBridge() {
       if (session?.monitor?.activity.generation !== activity.generation) return;
       if (validConversationId(activity.conversationId) && activity.conversationId !== session.conversationId) {
         session.conversationId = activity.conversationId;
+        if (session.appContext) session.appContext.conversationId = activity.conversationId;
         void rememberConversation(session);
       }
       sendToWebContents(session.owner, 'terminal:activity', activity);
@@ -1574,13 +1612,13 @@ function startSleepBlocker() {
       if (caffeinateProcess !== child) return;
       caffeinateProcess = null;
       caffeinateUnavailable = true;
-      if (runningAgentPowerKeys.size > 0) startElectronSleepBlocker();
+      if (runningAgentPowerKeys.size > 0 || collaborationBusy) startElectronSleepBlocker();
     });
 
     child.once('exit', () => {
       if (caffeinateProcess !== child) return;
       caffeinateProcess = null;
-      if (runningAgentPowerKeys.size > 0) syncSleepBlocker();
+      if (runningAgentPowerKeys.size > 0 || collaborationBusy) syncSleepBlocker();
     });
     return;
   }
@@ -1604,7 +1642,7 @@ function stopSleepBlocker() {
 }
 
 function syncSleepBlocker() {
-  if (runningAgentPowerKeys.size > 0) {
+  if (runningAgentPowerKeys.size > 0 || collaborationBusy) {
     startSleepBlocker();
   } else {
     stopSleepBlocker();
@@ -1626,17 +1664,22 @@ function stopTerminalSession(key) {
   session.appControl?.dispose();
   const exited = waitForTerminalExit(session.process);
   const remembered = rememberConversation(session);
+  const collaboratorsStopped = session.appContext && collaboration
+    ? collaboration.endSession(session.appContext) : Promise.resolve();
   session.process.kill();
   terminalSessions.delete(key);
   runningAgentPowerKeys.delete(key);
   syncSleepBlocker();
-  return Promise.all([exited, remembered]);
+  return Promise.allSettled([exited, remembered, collaboratorsStopped]).then(results => {
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  });
 }
 
 function stopWindowTerminalSessions(webContentsId) {
   const prefix = `${webContentsId}:`;
   for (const key of terminalSessions.keys()) {
-    if (key.startsWith(prefix)) stopTerminalSession(key);
+    if (key.startsWith(prefix)) void stopTerminalSession(key)?.catch(error => console.warn('Session cleanup failed:', error.message));
   }
   clearWindowPowerKeys(webContentsId);
 }
@@ -1904,7 +1947,7 @@ function isAgentRunning(agentId) {
 }
 
 function shouldFireCronSchedule(schedule, now = new Date()) {
-  if (appUpdates?.installing || openRouter?.isRunning(schedule?.agentPath)) return false;
+  if (appUpdates?.installing || openRouter?.isManualRunning(schedule?.agentPath)) return false;
   if (!schedule?.enabled || isAgentRunning(schedule.agentId)) return false;
   if (!schedule.agentPath || !existsSync(schedule.agentPath)) return false;
   if (!normalizeCronDays(schedule.daysOfWeek).includes(easternWeekdayIndex(now))) return false;
@@ -2244,9 +2287,20 @@ ipcMain.handle('usage:track', async (_event, { agentId, agentName, branch }) => 
   await writeConfig(updated);
   return { agentUsage, recentSessions: updated.recentSessions };
 });
+async function collaborationConversationKeys() {
+  if (!collaboration) return new Set();
+  try {
+    const snapshot = await collaboration.snapshot();
+    return new Set([...snapshot.tasks.flatMap(task => task.attempts.filter(attempt => attempt.conversationId)
+      .map(attempt => `${task.relationshipSnapshot.provider}:${attempt.conversationId}`)), ...(snapshot.retiredConversations || []).map(item => `${item.provider}:${item.conversationId}`)]);
+  } catch { throw new Error('Collaboration history is unavailable. Resolve its storage error before resuming saved conversations.'); }
+}
 async function conversationSnapshot() {
   const agents = historyAgents.length ? historyAgents : await scanAgents();
-  const sessions = await conversationHistory.list(agents, { fresh: true });
+  let workerConversations;
+  try { workerConversations = await collaborationConversationKeys(); }
+  catch (error) { return { sessions: [], lastChats: {}, storageError: error.message }; }
+  const sessions = (await conversationHistory.list(agents, { fresh: true })).filter(session => !workerConversations.has(`${session.provider}:${session.conversationId}`));
   const canonicalAgents = await Promise.all(agents.map(async agent => ({ ...agent, path: await realpath(agent.path).catch(() => agent.path) })));
   try { return applyConversationUsage(sessions, canonicalAgents, await conversationUsage.snapshot()); }
   catch { return { sessions, lastChats: {}, storageError: 'Could not load the last chat. Choose a saved conversation below.' }; }
@@ -2389,7 +2443,7 @@ for (const method of ['list', 'clear']) ipcMain.handle(`traces:${method}`, async
 ipcMain.handle('terminal:start', async (event, { agentId, cwd }) => {
   if (appUpdates?.installing) throw new Error('BotLogik is restarting to update.');
   const resolvedCwd = assertAgentPathMatches(agentId, cwd);
-  if (openRouter?.isRunning(await realpath(resolvedCwd))) throw new Error('Stop the OpenRouter run before starting a terminal.');
+  if (openRouter?.isManualRunning(await realpath(resolvedCwd))) throw new Error('Stop the OpenRouter run before starting a terminal.');
   if (!existsSync(resolvedCwd)) {
     throw new Error(`Workspace does not exist: ${resolvedCwd}`);
   }
@@ -2430,7 +2484,7 @@ ipcMain.handle('terminal:start', async (event, { agentId, cwd }) => {
 ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider, mode, prompt, conversationId, runId, model, reasoningEffort } = {}) => {
   if (appUpdates?.installing) throw new Error('BotLogik is restarting to update.');
   const resolvedCwd = assertAgentPathMatches(agentId, cwd);
-  if (openRouter?.isRunning(await realpath(resolvedCwd))) throw new Error('Stop the OpenRouter run before starting a terminal.');
+  if (openRouter?.isManualRunning(await realpath(resolvedCwd))) throw new Error('Stop the OpenRouter run before starting a terminal.');
   if (!existsSync(resolvedCwd)) {
     throw new Error(`Workspace does not exist: ${resolvedCwd}`);
   }
@@ -2444,6 +2498,7 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
     let providerConversationId = null;
     let modelSelection = null;
     if (mode === 'resume') {
+      if ((await collaborationConversationKeys()).has(`${provider}:${conversationId}`)) throw new Error('Inspect this background conversation in Collaboration tasks. It cannot replace a manual chat.');
       await conversationHistory.list(historyAgents.length ? historyAgents : await scanAgents(), { fresh: true });
       const saved = conversationHistory.get(provider, conversationId);
       if (!saved || saved.agentId !== agentId) throw new Error('This saved conversation is no longer available for this workspace. Refresh history and try again.');
@@ -2505,11 +2560,14 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
       presentationNotice = applyClaudeFocus({ provider, mode, version: monitor.version, args: launch.args, env: launchEnv });
     }
     let control;
+    let appContext;
     let child;
     try {
       if (mode !== 'prompt') {
-        control = await appControl.prepare(provider, { owner: sender, agentId, root: await realpath(resolvedCwd) });
+        appContext = { owner: sender, agentId, root: await realpath(resolvedCwd), role: 'caller', sessionId: randomUUID(), conversationId: providerConversationId };
+        control = await appControl.prepare(provider, appContext);
         launch.args.push(...control.args);
+        launch.args.push(...callerContextArgs(provider, await callerCollaborationContext(agentId)));
       }
       child = pty.spawn(launch.command, launch.args, {
         name: 'xterm-256color',
@@ -2546,6 +2604,7 @@ ipcMain.handle('terminal:start-managed', async (event, { agentId, cwd, provider,
       runId,
       owner: sender,
       appControl: control,
+      appContext,
       monitor
     });
     void rememberConversation(terminalSessions.get(key), true);
@@ -2726,6 +2785,18 @@ app.whenReady().then(async () => {
   openRouter = registerOpenRouter({
     ipcMain, BrowserWindow, safeStorage, shell, directory: CONFIG_DIR,
     showFiles: showAgentFiles,
+    getCollaborationContext: async root => {
+      const agent = (await scanAgents()).find(item => item.path === root);
+      return agent ? callerCollaborationContext(agent.id) : '';
+    },
+    collaborationTools: collaborationFunctionTools,
+    endCollaborationSession: context => collaboration?.endSession(context),
+    executeCollaborationTool: async (root, name, args, options) => {
+      const agent = (await scanAgents()).find(item => item.path === root);
+      if (!agent || !collaborationTools) throw new Error('Collaboration workspace is unavailable.');
+      return collaborationTools.execute({ role: 'caller', agentId: agent.id, root,
+        sessionId: options.sessionId, conversationId: options.conversationId }, name, args, options.signal);
+    },
     onTrace: (context, event) => toolTraces.event(context, event),
     getAgents: () => scanAgents(),
     getIgnoredNames: async () => (await readConfig()).globalIgnoredNames,
@@ -2741,6 +2812,86 @@ app.whenReady().then(async () => {
       syncSleepBlocker();
     }
   });
+  const store = createCollaborationStore({ directory: join(CONFIG_DIR, 'collaboration') });
+  const providers = {
+    claude: createClaudeProvider({ env: augmentedEnv(), prepareConnection: prepareWorkerConnection }),
+    codex: createCodexProvider({ env: augmentedEnv(), prepareConnection: prepareWorkerConnection }),
+    openrouter: createOpenRouterProvider({ getRouter: () => openRouter,
+      tools: workerFunctionTools,
+      executeTool: (input, name, args, options) => collaborationTools.execute(workerToolContext(input), name, args, options.signal)
+    })
+  };
+  collaboration = createCollaborationManager({ store, getAgents: () => scanAgents(), providers,
+    prepareWorker: async context => {
+      const task = await collaboration.getTask(context, { taskId: context.taskId });
+      return task.relationshipSnapshot.provider === 'openrouter' ? {} : appControl.prepare(task.relationshipSnapshot.provider, context);
+    },
+    onTaskRemoved: async task => {
+      if (task.relationshipSnapshot.provider === 'openrouter') {
+        for (const id of new Set(task.attempts.map(attempt => attempt.conversationId).filter(Boolean))) {
+          try { await openRouter.releaseBackground(task.targetRoot, id); } catch (error) { if (error.code !== 'ENOENT') console.warn('Could not release collaboration history:', error.message); }
+        }
+      }
+    },
+    onChange: snapshot => {
+      collaborationBusy = Boolean(collaboration?.busy) || snapshot.tasks.some(task => ['queued', 'starting', 'working'].includes(task.status)
+        || (task.status === 'needs_user_action' && task.approval?.status === 'pending'));
+      syncSleepBlocker();
+      for (const window of BrowserWindow.getAllWindows()) sendToWebContents(window.webContents, 'collaboration:changed', snapshot);
+    }
+  });
+  collaborationTools = createCollaborationTools({ manager: collaboration });
+  workerFunctionTools.push(...collaborationTools.tools.map(tool => ({ type: 'function', function: {
+    name: tool.name, description: tool.description, parameters: tool.inputSchema
+  } })));
+  collaborationFunctionTools.push(...workerFunctionTools.filter(tool => collaborationTools.toolsFor({ role: 'caller' }).some(schema => schema.name === tool.function.name)));
+  registerCollaborationIPC({ ipcMain, BrowserWindow, manager: collaboration,
+    catalog: async ({ agentId, path: agentPath, provider, relationshipId }) => {
+      const agent = (await scanAgents()).find(item => item.id === agentId && (!agentPath || item.path === agentPath));
+      if (!agent) throw new Error('Select a connected collaborator.');
+      let instructionFile = '';
+      try {
+        const saved = relationshipId && (await collaboration.snapshot()).relationships.find(item => item.id === relationshipId && item.targetAgentId === agentId);
+        if (saved?.instructionFile && !['agent.md', 'agents.md', 'claude.md'].includes(saved.instructionFile.toLowerCase())) {
+          await loadCollaborationInstructions(agent.path, saved.instructionFile);
+          instructionFile = saved.instructionFile;
+        } else instructionFile = await detectCollaborationInstructionFile(agent.path);
+        if (provider === 'openrouter') {
+          const status = await openRouter.status();
+          if (!status.configured) return { available: false, models: [], instructionFile, reason: 'Add an OpenRouter key in Settings first.' };
+          return { available: true, models: (await openRouter.models()).map(model => ({ id: model.id, label: model.name, efforts: [] })), instructionFile,
+            reason: 'Native file and approved command tools. Workspace MCP presets are not loaded.' };
+        }
+        if (!['claude', 'codex'].includes(provider)) throw new Error('Choose a supported provider.');
+        const readiness = await probeCollaborationProvider(provider, { env: augmentedEnv() });
+        if (!readiness.available) return { ...readiness, models: [], instructionFile };
+        const models = await scheduleModelOptions(agent.path);
+        if (provider === 'claude' && models.claudeError) return { available: false, models: [], instructionFile, reason: models.claudeError };
+        return { ...readiness, models: models[provider] || [], instructionFile };
+      } catch (error) { return { available: false, models: [], instructionFile, reason: String(error.message).slice(0, 500) }; }
+    },
+    recover: async (context, input, sender) => {
+      const task = await collaboration.getTask(context, { taskId: input.taskId });
+      const provider = task.relationshipSnapshot?.provider;
+      if (provider === 'openrouter') {
+        await dialog.showMessageBox(BrowserWindow.fromWebContents(sender), { type: 'info', message: 'Review OpenRouter settings', detail: 'Update your API key or account credits in Settings, then return to the task and choose Retry.' });
+        return { opened: true };
+      }
+      const command = provider === 'claude' ? 'claude auth login' : 'codex login';
+      const { response } = await dialog.showMessageBox(BrowserWindow.fromWebContents(sender), {
+        type: 'info', message: 'Resolve the worker setup issue',
+        detail: `For authentication, run ${command} in Terminal. For a denied tool, review the worker provider and available permissions. No permission bypass is enabled automatically. Retry uses the original saved provider, model and instruction path. After changing those collaborator settings, ask the caller to create a new request instead.`,
+        buttons: ['Close', 'Open Terminal'], defaultId: 0, cancelId: 0
+      });
+      if (response === 1) {
+        const agent = (await scanAgents()).find(item => item.id === task.targetAgentId);
+        if (!agent) throw new Error('The collaborator workspace is no longer connected.');
+        await openWorkspaceTerminal(agent.path);
+      }
+      return { opened: response === 1 };
+    }
+  });
+  await collaboration.ready.catch(error => console.warn('Collaboration unavailable:', error.message));
   const updateItem = new MenuItem({ label: 'Check for Updates…', click: () => appUpdates.check() });
   const menu = Menu.getApplicationMenu() || Menu.buildFromTemplate([
     { role: 'appMenu' }, { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }
@@ -2751,7 +2902,7 @@ app.whenReady().then(async () => {
   appUpdates = createAppUpdates({
     enabled: packageMetadata.botlogikOfficialUpdates === true,
     app, updater: autoUpdater, dialog,
-    hasActiveSessions: () => openRouter?.busy || terminalSessions.size > 0 || pendingManagedLaunches.size > 0 || runningAgentPowerKeys.size > 0,
+    hasActiveSessions: () => collaboration?.busy || collaborationBusy || openRouter?.busy || terminalSessions.size > 0 || pendingManagedLaunches.size > 0 || runningAgentPowerKeys.size > 0,
     onState: ({ busy, downloaded, installing }) => {
       updateItem.label = busy ? 'Checking / Downloading Update…' : downloaded ? 'Restart to Update…' : 'Check for Updates…';
       updateItem.enabled = !busy && !installing;
@@ -2769,10 +2920,19 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   stopAgentWatch();
-  for (const key of terminalSessions.keys()) stopTerminalSession(key);
+  for (const key of terminalSessions.keys()) void stopTerminalSession(key)?.catch(error => console.warn('Session cleanup failed:', error.message));
   runningAgentPowerKeys.clear();
   syncSleepBlocker();
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => { void appControl.close(); });
+// will-quit runs only after every window has accepted its unsaved-work prompt.
+// This listener is registered before the update install listener.
+app.on('will-quit', event => {
+  if (collaborationQuitReady) return;
+  event.preventDefault();
+  if (collaborationClosing) return;
+  collaborationClosing = true;
+  Promise.resolve(collaboration?.close()).catch(error => console.warn('Collaboration shutdown:', error.message))
+    .finally(async () => { await appControl.close(); collaborationQuitReady = true; app.quit(); });
+});

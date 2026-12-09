@@ -1,0 +1,43 @@
+.collab-dialog { color:#e6e6e9; background:#191c22; border:1px solid #414650; border-radius:14px; padding:22px; width:min(650px,92vw); max-height:88vh; overflow:auto; box-shadow:0 20px 80px #0009; }
+.collab-dialog::backdrop { background:#0009; }
+.collab-dialog header,.collab-actions { display:flex; align-items:center; gap:10px; justify-content:space-between; margin-bottom:16px; }
+.collab-dialog h2 { font-size:19px; font-weight:650; }
+.collab-dialog button,.collab-inspector button,.office-view button { border:1px solid #4b515d; border-radius:7px; padding:7px 11px; background:#292e37; color:#f0f1f4; font-size:13px; cursor:pointer; }
+.collab-dialog button:hover,.collab-inspector button:hover,.office-view button:hover { background:#363e49; }
+.collab-dialog button:disabled,.collab-inspector button:disabled { opacity:.5; cursor:not-allowed; }
+.collab-dialog button:focus-visible,.collab-dialog input:focus-visible,.collab-dialog select:focus-visible,.collab-dialog textarea:focus-visible,.office-view :focus-visible,.collab-inspector :focus-visible { outline:2px solid #9fc6ff; outline-offset:3px; }
+.collab-dialog label { display:grid; gap:6px; margin:12px 0; font-size:13px; }
+.collab-dialog input,.collab-dialog select,.collab-dialog textarea,.collab-inspector textarea { color:#f0f1f4; background:#101318; border:1px solid #505764; border-radius:6px; padding:9px; width:100%; }
+.collab-dialog textarea { min-height:80px; resize:vertical; }
+.collab-dialog .collab-check { display:flex; align-items:center; }
+.collab-check input { width:auto; }
+.collab-dialog p,.collab-help { font-size:12px; line-height:1.55; color:#b7bec9; margin:8px 0; }
+.collab-dialog .collab-error { color:#ffb1b1; }
+.collab-fields { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; }
+.collab-saved-section { margin:18px 0 22px; padding:16px; border:1px solid #49645e; border-radius:10px; background:#172522; }
+.collab-saved-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.collab-saved-heading h3 { color:#e3f1eb; font-size:15px; font-weight:650; }
+.collab-saved-count { color:#b6d4c8; font-size:12px; font-variant-numeric:tabular-nums; }
+.collab-dialog .collab-saved-hint { margin:6px 0 13px; color:#a9c2b7; }
+.collab-relationships { display:grid; gap:10px; margin:0; }
+.collab-relationship { border:1px solid #455e56; border-left:3px solid #729d89; border-radius:8px; padding:13px; background:#202d29; }
+.collab-relationship[data-editing=true] { border-color:#9ac7b2; background:#283d34; box-shadow:0 0 0 1px #9ac7b22b; }
+.collab-card-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.collab-card-identity { display:grid; gap:5px; min-width:0; }
+.collab-card-identity strong { color:#f0f5f2; font-size:14px; line-height:1.4; overflow-wrap:anywhere; }
+.collab-provider-label { color:#b7c9c1; font-size:11px; line-height:1.45; overflow-wrap:anywhere; }
+.collab-card-badges { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:5px; }
+.collab-enabled-badge,.collab-editing-badge { border:1px solid #638875; border-radius:5px; padding:3px 6px; color:#c9edda; background:#284336; font-size:10px; line-height:1.2; white-space:nowrap; }
+.collab-enabled-badge[data-enabled=false] { color:#d0d4da; background:#30353c; border-color:#666d76; }
+.collab-editing-badge { color:#d8e8ff; background:#29415d; border-color:#7391b4; }
+.collab-relationship p { white-space:pre-wrap; overflow-wrap:anywhere; }
+.collab-relationship .collab-actions { margin:8px 0 0; justify-content:flex-start; }
+.collab-relationship .collab-actions button { padding:5px 10px; font-size:12px; }
+.collab-relationship .collab-actions button[aria-pressed=true] { background:#365547; border-color:#9ac7b2; }
+.collab-dialog .collab-saved-empty { margin:2px 0 0; padding:14px 0 2px; color:#bdd0c5; }
+.collab-editor { border-top:1px solid #414650; padding-top:18px; }
+.collab-editor > h3 { color:#e6e6e9; font-size:15px; font-weight:600; }
+.collab-primary { background:#315a86!important; border-color:#7298bd!important; }
+.collab-launch-summary { font-size:12px; color:#aebac8; margin-top:8px; }
+.collab-summary-badge { border-radius:4px; padding:2px 5px; background:#253e45; color:#b5e0d8; font-size:10px; white-space:nowrap; }
+@media(max-width:600px) { .collab-fields {grid-template-columns:1fr;} .collab-saved-section {padding:12px;} .collab-card-heading {flex-wrap:wrap;} .collab-card-badges {justify-content:flex-start;} }

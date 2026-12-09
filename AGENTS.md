@@ -1,6 +1,6 @@
 # Application context
 
-BotLogik is a lightweight Mac workspace for AI-assisted development. It is an Electron application with an electron-vite renderer, node-pty/xterm terminals, Monaco editing, and a constrained IPC bridge. The current version is 1.1.0; package.json is the version source of truth.
+BotLogik is a lightweight Mac workspace for AI-assisted development. It is an Electron application with an electron-vite renderer, node-pty/xterm terminals, Monaco editing, and a constrained IPC bridge. The current version is 1.2.2; package.json is the version source of truth.
 
 ## Scope and architecture
 

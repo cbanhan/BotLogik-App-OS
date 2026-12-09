@@ -286,3 +286,33 @@ test('app navigation receives the owning window and returns its confirmed result
   assert.equal(JSON.parse(request.messages.at(-1).content).focused, 'example.js');
   assert.ok(request.tools.some(tool => tool.function.name === 'show_files'));
 });
+
+test('background and manual conversations share a workspace with isolated cancellation and approval', async t => {
+  const f = await fixture(t);
+  const worker = await f.router.create(f.root, MODEL.id, { background: true });
+  const manual = await f.router.create(f.root, MODEL.id);
+  f.replies.push(completion(null, [tool('write_file', { path: 'worker.txt', content: 'worker', expected_sha256: 'new' })]));
+  let approveWorker;
+  const controller = new AbortController();
+  const running = f.router.send(f.root, 'background', { id: worker.id, text: 'Worker task' }, { background: true, signal: controller.signal, approve: () => new Promise(resolve => { approveWorker = resolve; controller.signal.addEventListener('abort', () => resolve(false), { once: true }); }) });
+  await waitFor(() => !!approveWorker);
+  assert.equal((await f.router.get(f.root, worker.id)).busy, true);
+  await f.router.send(f.root, 1, { id: manual.id, text: 'Manual task' });
+  assert.equal((await f.router.get(f.root, manual.id)).messages.at(-1).content, 'Done');
+  assert.equal((await f.router.get(f.root, worker.id)).busy, true);
+  controller.abort(); await running;
+  await assert.rejects(readFile(join(f.root, 'worker.txt')), { code: 'ENOENT' });
+  assert.equal((await f.router.get(f.root, manual.id)).notice, '');
+  await assert.rejects(f.router.send(f.root, 1, { id: worker.id, text: 'Take over' }), /read-only/);
+});
+
+test('background history remains protected until its retained task is removed', async t => {
+  const f = await fixture(t);
+  const worker = await f.router.create(f.root, MODEL.id, { background: true });
+  await assert.rejects(f.router.remove(f.root, worker.id), /retained collaboration/);
+  await f.router.purgeStale(Date.now() + 40 * 86400000);
+  assert.equal((await f.router.get(f.root, worker.id)).id, worker.id);
+  await f.router.releaseBackground(f.root, worker.id);
+  await f.router.purgeStale(Date.now() + 40 * 86400000);
+  await assert.rejects(f.router.get(f.root, worker.id), { code: 'ENOENT' });
+});

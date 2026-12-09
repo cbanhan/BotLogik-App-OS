@@ -2,7 +2,7 @@
 
 BotLogik is a lightweight macOS workspace for building apps and AI agents with Claude Code, Codex, and OpenRouter. It combines real terminals, project files, a focused editor, and read-only Git diffs in one window.
 
-Current application version: **1.1.0**. This repository contains the standalone desktop application.
+Current application version: **1.2.2**. This repository contains the standalone desktop application.
 
 ![BotLogik workspace with project files, a code editor, and Claude and Codex session options.](docs/images/home-screen.png)
 
@@ -32,6 +32,8 @@ Connect a disposable project folder first, then choose your agent provider. BotL
 | `npm run dev` | Start the app in development mode |
 | `npm test` | Run Node regression tests |
 | `npm run build` | Compile Electron main, preload, and renderer code |
+| `npm run test:collaboration` | Run collaboration runtime, provider, and authenticated transport tests |
+| `npm run test:office` | Build and run the isolated Office Electron smoke test |
 | `npm run test:workspace` | Build and run an isolated Electron workspace smoke test |
 | `npm run test:openrouter` | Build and run an isolated OpenRouter UI smoke test with network requests blocked |
 | `npm run dist` | Build unsigned Apple silicon community DMG and ZIP artifacts |
@@ -40,11 +42,14 @@ Packaging outputs go to `dist/`. Community packages use the **BotLogik Community
 
 ## Features and permissions
 
+- **Collaborator agents** — configure another connected agent as a specialist from **Add/Manage Collaborator Agents** or the **Collaborators** header control. Requests use independent background conversations with clarification, interruptible waits, approvals, error recovery, and retained task history. The specialist remains available for your manual work. Provider permissions and tool differences apply; see [Agent collaboration](docs/collaboration.md).
+- **Office** — an optional pixel-art view shows agents at desks and background helpers working for other agents. Requests, questions, and reports animate from real events; motion never delays delivery. Includes task inspection, List view, reduced motion, and simple appearance controls. See [Office](docs/office.md).
 - Workspace discovery, favorites, terminal sessions, and resumable provider conversations. **Continue last chat**, above a workspace’s Resumable Chats list, reopens the exact last tracked Claude/Codex conversation. BotLogik saves its ID and last-used time across restarts, waits for terminal exit (up to five seconds) before refreshing history, and queues a fresh scan if another refresh was already running. Tracking starts with new or resumed manual sessions; older chats remain selectable. If the assistant does not report an ID or its transcript is unavailable, the button explains why it cannot continue instead of choosing another chat. Scheduled runs and regular shells do not replace the last manual chat.
 - **Create New Agent → Tools** offers an optional Playwright browser preset, unchecked by default. Selecting it writes workspace-local Claude/Codex MCP configuration and browser guidance into the chosen `agent.md` or `CLAUDE.md`, with instruction pointers for both providers. Chrome supports browser automation, screenshots, PDFs, and developer tools through the pinned Playwright MCP server. Node.js 20+ and npm/npx are required; the first connection downloads the server, and the generated browser README includes the install command if Chrome is missing. Enable/trust the project MCP configuration in your CLI. Browser profiles and artifacts live under `tools/browser/` and are git-ignored. Run the CLI from the workspace root; use one session per profile. This preset does not add MCP support to OpenRouter chat. Existing folders are connected without modifying their tools or instructions.
 - **Open Terminal**, beneath OpenRouter on the launch screen, opens an interactive shell inside BotLogik in the selected workspace folder. Each new session starts fresh without Apple Terminal session restoration; your normal shell configuration and command history still apply. Use **End Session** to return to the launch choices.
 - **Show code in the editor** — ask Claude Code, Codex, or OpenRouter to open a file or show an implementation. The assistant can open up to 10 files, focus the first, and highlight multiple line ranges. Highlights clear when the file changes or you click **Clear highlights**. Existing drafts stay intact; resolve drafts/conflicts before highlighting saved disk lines. Available in newly launched or resumed manual terminal chats and OpenRouter while viewing that workspace. Provider MCP trust/approval rules still apply. See [Assistant app controls](docs/app-controls.md).
 - File explorer, constrained text editor, image references, and Git status/diffs. Right-click a file or folder and choose **Add Path to Chat** beside **Copy Path** to paste its quoted absolute path into the active manual Claude/Codex terminal without submitting. Markdown, `.gitignore`, and other supported text files can be opened, edited, saved, and created up to 50 MB (previously 100 KB). Files above that limit show an explicit message; contents are never silently truncated.
+- Workspaces open in **Agent Only** when you start the app or select an agent, including returning to an existing session. Choose **Dev Mode**, **Split**, or **Editor Only** when you need files; switching views preserves conversations, open files, drafts, and pane sizes.
 - **Dev Mode** opens a root-level `agent.md`, `agents.md`, or `CLAUDE.md` (case-insensitive, in that priority order) when the editor is empty. Existing open files stay selected; workspaces without an instructions file stay empty.
 - Scheduled Claude/Codex runs and run history. Agents with a saved schedule show **Mimic Scheduled Run** immediately left of **Pause/Resume** on the console, matching the existing schedule controls. It runs the saved schedule and is disabled while an agent run is starting or running.
 - OpenRouter chat with file mentions, tool approvals, and local conversation history.
@@ -71,6 +76,8 @@ Project source is provided under the [MIT License](LICENSE). Dependencies retain
 ## Troubleshooting provider errors
 
 Failed Claude/Codex launches, unexpected terminal exits, and OpenRouter failures appear in a persistent error panel. Expand **Technical details**, use **Copy details**, or dismiss the panel and reopen **Recent errors**. For exited terminal sessions, **View current terminal output** reveals the terminal behind the launch choices. This is the current terminal buffer, not an archived transcript.
+
+Development builds include **Settings → Development → Provider error preview** for inspecting this panel without a provider call. The preview stays in memory, is not added to error history, and is absent from production builds.
 
 BotLogik keeps the latest 50 structured error summaries locally across restarts, scoped to each workspace. Use **Clear workspace error history** to remove them. Raw error messages remain in memory only; diagnostic history does not save terminal output, prompts, API keys, or environment variables. Review details before sharing them: live messages can contain local paths. Existing provider conversation storage is separate.
 

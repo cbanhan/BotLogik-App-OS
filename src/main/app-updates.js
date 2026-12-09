@@ -17,7 +17,7 @@ export function createAppUpdates({ app, updater, dialog, hasActiveSessions, enab
   updater.on('update-downloaded', () => { downloaded = true; state(); });
 
   app.on('will-quit', event => {
-    if (!installing) return;
+    if (!installing || event.defaultPrevented) return;
     // Normal app.quit() has now passed all renderer beforeunload confirmations.
     event.preventDefault();
     installing = false;

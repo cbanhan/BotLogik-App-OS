@@ -91,3 +91,26 @@ test('MCP cancellation notifications abort only their own tool call', async t =>
   assert.equal((await post({ method: 'notifications/cancelled', params: { requestId: 3 } })).status, 202);
   assert.equal((await (await response).json()).result.isError, true);
 });
+
+test('collaboration tools are session scoped and independent of navigation', async t => {
+  const schemas = [{ name: 'wait_for_collaboration', inputSchema: { type: 'object' } }];
+  const seen = [];
+  const bridge = createAppControlBridge({
+    execute: () => { throw new Error('Navigation must not run'); },
+    toolsFor: context => context.role === 'worker' ? schemas : appTools,
+    instructionsFor: context => `Role: ${context.role}`,
+    executeTool: async (context, name, args, signal) => {
+      signal.throwIfAborted(); seen.push({ context, name, args }); return { state: 'completed' };
+    }
+  });
+  t.after(() => bridge.close());
+  const session = await bridge.prepare('claude', { role: 'worker', taskId: 'task-one' });
+  const url = JSON.parse(session.args[1]).mcpServers.botlogik.url;
+  const rpc = async (method, params) => (await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${session.env.BOTLOGIK_CONTROL_TOKEN}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
+  assert.equal((await rpc('initialize')).result.instructions, 'Role: worker');
+  assert.deepEqual((await rpc('tools/list')).result.tools, schemas);
+  assert.equal((await rpc('tools/call', { name: 'show_files', arguments: {} })).result.isError, true);
+  const result = await rpc('tools/call', { name: 'wait_for_collaboration', arguments: { taskId: 'task-one' } });
+  assert.equal(JSON.parse(result.result.content[0].text).state, 'completed');
+  assert.equal(seen[0].context.taskId, 'task-one');
+});

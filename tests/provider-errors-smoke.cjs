@@ -1,22 +1,57 @@
 const { app, BrowserWindow, session } = require('electron');
 const assert = require('node:assert/strict');
-const { mkdtempSync } = require('node:fs');
+const { mkdtempSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'botlogik-errors-smoke-')));
 app.whenReady().then(async () => {
   session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']}, (_, cb) => cb({cancel:true}));
-  const win = new BrowserWindow({ show:false, webPreferences:{preload:join(__dirname,'fixtures/workspace-preload.cjs')} });
+  const win = new BrowserWindow({ width:1100,height:800,show:false, webPreferences:{preload:join(__dirname,'fixtures/workspace-preload.cjs')} });
+  const screenshots = mkdtempSync(join(tmpdir(), 'botlogik-errors-preview-'));
   const run = code => win.webContents.executeJavaScript(code);
   const wait = async code => { for(let i=0;i<100;i++) { if(await run(code)) return; await new Promise(r=>setTimeout(r,50)); } throw Error(code); };
   try {
     await win.loadFile(join(__dirname,'../out/renderer/index.html'));
     await wait(`!!document.querySelector('[data-agent-id="one"]')`);
+    assert.equal(await run(`document.getElementById('provider-errors').getClientRects().length`),0,'an empty error panel must not appear on startup');
+    assert.equal(await run(`document.getElementById('settings-provider-error-preview')===null`),true,'production build must not expose development preview');
     await run(`document.querySelector('[data-agent-id="one"]').click(); workspaceTest.launchFailure('CLI_NOT_FOUND: synthetic /private/path sk-or-sensitive'); document.getElementById('launch-claude').click()`);
     await wait(`document.getElementById('provider-errors').textContent.includes('could not be found')`);
     assert.equal(await run(`document.getElementById('provider-errors').hidden`),false);
     assert.equal(await run(`localStorage.getItem('botlogik.providerErrors.v1').includes('/private/path')`),false);
     assert.equal(await run(`document.getElementById('provider-errors').textContent.includes('sk-or-sensitive')`),false);
+    const dismissSelector = `Array.from(document.querySelectorAll('#provider-errors button')).find(b=>b.textContent==='Dismiss')`;
+    // Enter through real keyboard navigation so Chromium applies :focus-visible.
+    await run(`document.querySelector('#provider-errors summary').focus()`);
+    win.webContents.debugger.attach('1.3');
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9,modifiers:8});
+    await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9,modifiers:8});
+    await wait(`document.activeElement===${dismissSelector} && document.activeElement.matches(':focus-visible')`);
+    win.webContents.debugger.detach();
+    const dismissStyles = await run(`(() => { const el=${dismissSelector}, style=getComputedStyle(el); return {tag:el.tagName,background:style.backgroundColor,color:style.color,border:style.borderTopColor,borderWidth:parseFloat(style.borderTopWidth),paddingX:parseFloat(style.paddingLeft),paddingY:parseFloat(style.paddingTop),height:el.getBoundingClientRect().height,outline:style.outlineStyle,outlineWidth:parseFloat(style.outlineWidth),panel:getComputedStyle(document.getElementById('provider-errors')).backgroundColor,focused:document.activeElement===el}; })()`);
+    assert.equal(dismissStyles.tag,'BUTTON');
+    assert.ok(dismissStyles.height>=32);
+    assert.ok(dismissStyles.paddingX>=10 && dismissStyles.paddingY>=6);
+    assert.notEqual(dismissStyles.background,dismissStyles.panel);
+    assert.notEqual(dismissStyles.background,'rgba(0, 0, 0, 0)');
+    assert.ok(dismissStyles.borderWidth>=1);
+    assert.equal(dismissStyles.focused,true);
+    assert.notEqual(dismissStyles.outline,'none');
+    assert.ok(dismissStyles.outlineWidth>=2);
+    const luminance = css => {
+      const [r,g,b]=css.match(/[\d.]+/g).slice(0,3).map(v=>{const c=Number(v)/255;return c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4;});
+      return 0.2126*r+0.7152*g+0.0722*b;
+    };
+    const contrast=(a,b)=>(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+    assert.ok(contrast(luminance(dismissStyles.color),luminance(dismissStyles.background))>=4.5,'Dismiss label must have readable contrast');
+    await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+    writeFileSync(join(screenshots,'provider-error-dismiss.png'),(await win.webContents.capturePage()).toPNG());
+    await run(`${dismissSelector}.click()`);
+    assert.equal(await run(`JSON.parse(localStorage.getItem('botlogik.providerErrors.v1'))[0].dismissed`),true);
+    assert.equal(await run(`document.getElementById('provider-errors').textContent`),'Recent errors (1)');
+    await run(`document.querySelector('#provider-errors button').click()`);
+    assert.equal(await run(`document.getElementById('provider-errors').textContent.includes('could not be found')`),true);
+    assert.equal(await run(`JSON.parse(localStorage.getItem('botlogik.providerErrors.v1')).length`),1);
     await run(`workspaceTest.launchFailure('');workspaceTest.earlyExit(true);document.getElementById('launch-codex').click()`);
     await wait(`document.getElementById('provider-errors').textContent.includes('could not keep running')`);
     assert.equal(await run(`document.getElementById('agent-launch-overlay').classList.contains('hidden')`),false);
@@ -31,7 +66,7 @@ app.whenReady().then(async () => {
     await wait(`!document.getElementById('openrouter-chat').hidden`);
     await run(`Array.from(document.querySelectorAll('#provider-errors button')).find(b=>b.textContent==='Clear workspace error history').click()`);
     assert.equal(await run(`document.getElementById('provider-errors').hidden`),true);
-    console.log('Provider error smoke passed');
+    console.log(`Provider error smoke passed; screenshots: ${screenshots}`);
   } catch(e) { console.error(e); process.exitCode=1; }
   finally { win.destroy(); app.exit(process.exitCode || 0); }
 });

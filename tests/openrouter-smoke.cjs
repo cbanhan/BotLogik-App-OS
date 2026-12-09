@@ -28,6 +28,12 @@ app.whenReady().then(async () => {
   await run(`document.getElementById('or-prompt').value='Build a greeting';document.querySelector('.or-compose').requestSubmit()`);
   await wait(`!document.querySelector('.or-approval').hidden`);
   assert.match(await run(`document.querySelector('.or-status').textContent`),/approval/);
+  await click('#btn-office');
+  await wait(`!document.getElementById('view-office').hidden && document.querySelector('.office-desk[data-agent-id="one"]').dataset.activity==='approval'`);
+  assert.equal(await run(`document.querySelector('.office-desk[data-agent-id="one"]').dataset.source`),'openrouter');
+  assert.equal(await run(`document.querySelector('[data-empty-tasks]').hidden`),true);
+  assert.equal(await run(`getComputedStyle(document.querySelector('.office-desk[data-agent-id="one"] .office-desk-main .pixel-shirt')).animationName`),'none');
+  await click('[data-agent-id="one"]');
   await click('[data-agent-id="two"]');
   assert.equal(await run(`document.getElementById('openrouter-chat').hidden`),true);
   await click('[data-agent-id="one"]');
@@ -62,7 +68,11 @@ app.whenReady().then(async () => {
   await run(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
   writeFileSync('/tmp/botlogik-openrouter-history.png',(await win.webContents.capturePage()).toPNG());
   await click('.or-history-close');
-  await click('[data-action="end"]'); await click('#launch-openrouter');
+  const idleEndedChat=await run(`document.querySelector('.or-history').value`);
+  await click('[data-action="end"]');
+  await wait(`workspaceTest.openrouterEnds().length===1`);
+  assert.equal(await run(`workspaceTest.openrouterEnds()[0].conversationId`),idleEndedChat);
+  await click('#launch-openrouter');
   await wait(`!document.querySelector('.or-model').disabled`);
   assert.equal(await run(`document.querySelector('.or-history').value`),'');
   await run(`document.querySelector('.or-history').value='chat-1';document.querySelector('.or-history').dispatchEvent(new Event('change'))`);
@@ -80,6 +90,8 @@ app.whenReady().then(async () => {
   await wait(`!document.querySelector('.or-approval').hidden`);
   await click('[data-action="end"]');
   await wait(`document.getElementById('openrouter-chat').hidden`);
+  assert.equal(await run(`workspaceTest.openrouterEnds().at(-1).conversationId`),'chat-1');
+  assert.equal(await run(`workspaceTest.openrouterEnds().length`),2);
   assert.equal(await run(`document.getElementById('agent-launch-overlay').classList.contains('hidden')`),false);
   await click('#launch-openrouter');
   await wait(`!document.querySelector('.or-model').disabled`);
@@ -131,6 +143,7 @@ app.whenReady().then(async () => {
   await typeMention('Review @notes');
   await wait(`document.querySelectorAll('#or-mention-results [role=option]').length === 1`);
   await click('#or-mention-results [role=option]');
+  await click('#layout-split'); // Agent navigation opens Agent Only; opt into editing explicitly.
   await click('[data-path="/workspace/one/notes.md"]');
   await wait(`document.querySelector('#monaco-host .view-lines')?.textContent.includes('Notes')`);
   await run(`monaco.editor.getEditors()[0].trigger('keyboard','type',{text:'UNSAVED '})`);

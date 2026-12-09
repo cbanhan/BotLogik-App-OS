@@ -11,7 +11,7 @@ export function setupOpenRouter({ currentAgent, showSettings, dirtyFiles = () =>
   panel.id = 'openrouter-chat'; panel.className = 'or-panel'; panel.hidden = true;
   panel.setAttribute('aria-label', 'OpenRouter conversation');
   panel.innerHTML = `
-    <header class="or-header"><strong>OpenRouter</strong><span class="or-workspace"></span><div class="or-header-actions"><button type="button" data-action="new" title="Start a fresh chat with this agent’s saved model">New Chat</button><button type="button" data-action="end" title="Stop this session and return to the agent choices">End Session</button></div><p class="or-session-hint">Conversations are saved in history.</p></header>
+    <header class="or-header"><strong>OpenRouter</strong><span class="or-workspace"></span><div class="or-header-actions"><button type="button" data-action="new" title="Start a fresh chat with this agent’s saved model">New Chat</button><button type="button" data-action="end" title="Stop this session and its collaboration workers, then return to the agent choices">End Session</button></div><p class="or-session-hint">Conversations are saved in history.</p></header>
     <details class="or-options" open><summary>Model and conversations</summary><div class="or-controls">
       <label>Conversation<button type="button" class="or-history" aria-label="Saved OpenRouter conversation">New conversation ▾</button></label>
       <label>Model<button type="button" class="or-model" aria-label="OpenRouter model">Choose a model ▾</button></label>
@@ -157,7 +157,7 @@ export function setupOpenRouter({ currentAgent, showSettings, dirtyFiles = () =>
   }
   async function launch() {
     const agent = currentAgent(); if (!agent || !api) return;
-    const s = stateFor(agent); s.open = true; sync(agent); onVisibility();
+    const s = stateFor(agent); if (!s.open) s.officeStartedAt = new Date().toISOString(); s.open = true; sync(agent); onVisibility();
     s.error = ''; render(s);
     const epoch = ++generation;
     try {
@@ -177,11 +177,18 @@ export function setupOpenRouter({ currentAgent, showSettings, dirtyFiles = () =>
     if (unsent && !window.confirm('Discard the unsent message and ' + (exit ? 'end this session?' : 'start a new chat?'))) return;
     s.ending = true; s.cancelRequested = true; generation++; mentions.hide(); render(s);
     try {
+      let endedConversationId = null;
+      if (exit && s.chat?.id) {
+        endedConversationId = s.chat.id;
+        await api.endSession({ ...request(s), conversationId: endedConversationId });
+      }
       if (s.chat?.busy || s.sending) {
-        if (s.chat) await api.stop(request(s));
+        if (!exit && s.chat) await api.stop(request(s));
         // Wait for the send handler too, so its final history update cannot reopen the old chat.
         await s.sendSettled;
       }
+      // A first chat may have been creating when End Session was clicked.
+      if (exit && s.chat?.id && s.chat.id !== endedConversationId) await api.endSession({ ...request(s), conversationId: s.chat.id });
       s.chat = null; s.draft = ''; s.error = ''; s.open = !exit;
       onActivity(s.agent.id, false, false);
       if (shown === s) {
@@ -293,6 +300,22 @@ export function setupOpenRouter({ currentAgent, showSettings, dirtyFiles = () =>
   settings.querySelector('[data-key="save"]').onclick = () => keyAction('save');
   settings.querySelector('[data-key="remove"]').onclick = () => keyAction('remove');
   if (api) keyAction('status');
-  return { sync, launch, refreshPresentation: () => { if (shown) render(shown); }, conversationId: id => states.get(id)?.chat?.id, refreshMentions: () => mentions.render(), get busy() { return [...states.values()].some(s => s.chat?.busy || s.sending); }, isOpen: id => states.get(id)?.open, isBusy: id => Boolean(states.get(id)?.chat?.busy || states.get(id)?.sending),
+  function officeMetadata(agentId) {
+    const s = states.get(agentId);
+    if (!s?.open) return {};
+    const message = s.chat?.messages?.findLast(item => item.role === 'user');
+    const description = message?.displayText ?? message?.content;
+    const reported = s.chat?.usage;
+    const usage = {};
+    if (Number.isFinite(reported?.requests) && reported.requests >= 0) usage.requests = reported.requests;
+    // Legacy token counters also include missing provider usage as zero, so
+    // they cannot be advertised here as a verified total. Cost has an explicit
+    // reporting flag and is safe to display independently.
+    if (reported?.costReported && Number.isFinite(reported.cost) && reported.cost >= 0) usage.cost = reported.cost;
+    return { error: s.error || s.chat?.error || '', ...(typeof description === 'string' && description.trim() ? { description } : {}),
+      ...(s.officeStartedAt ? { startedAt: s.officeStartedAt } : {}),
+      ...(Object.keys(usage).length ? { usage: { ...usage, scope: 'conversation' } } : {}) };
+  }
+  return { officeMetadata, sync, launch, refreshPresentation: () => { if (shown) render(shown); }, conversationId: id => states.get(id)?.chat?.id, refreshMentions: () => mentions.render(), get busy() { return [...states.values()].some(s => s.chat?.busy || s.sending); }, isOpen: id => states.get(id)?.open, isBusy: id => Boolean(states.get(id)?.chat?.busy || states.get(id)?.sending),
     async close(agent) { const s = states.get(agent?.id); if (!s) return; s.cancelRequested = true; if (api && (s.chat?.busy || s.sending)) await api.stop(request(s)); s.open = false; sync(currentAgent()); onVisibility(); } };
 }
