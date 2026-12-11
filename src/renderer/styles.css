@@ -421,6 +421,7 @@ a {
 .agents-collapsed #agent-sidebar { display: none; }
 .workspace-control { padding: 6px 8px; border-radius: 5px; color: #7d7f87; font-size: 12px; white-space: nowrap; }
 .workspace-control:hover { background: #ffffff0c; color: #c4c6cc; }
+.workspace-header-actions > button { flex-shrink: 0; white-space: nowrap; }
 .workspace-header [aria-pressed="true"] { color: #38bdf8; background: #38bdf810; }
 .workspace-header .tab-btn { padding: 6px 8px; font-size: 12px; border: 0; border-radius: 5px; }
 .workspace-resize { width: 5px; flex: 0 0 5px; cursor: col-resize; background: #ffffff05; touch-action: none; }

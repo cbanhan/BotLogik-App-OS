@@ -48,6 +48,24 @@ app.whenReady().then(async () => {
   await wait(`document.getElementById('agent-launch-overlay').classList.contains('hidden')`);
   assert.deepEqual(await run(`workspaceTest.shellLaunches()`), [{agentId:'one',cwd:'/workspace/one'}]);
   assert.equal(await run(`document.getElementById('terminal-end-session').classList.contains('hidden')`),false);
+  // Every header action must remain visible and hit-testable as the window narrows.
+  for (const width of [1040, 1200, 1440]) {
+   win.setSize(width, 950);
+   await wait(`window.innerWidth === ${width}`);
+   for (const collapsed of [false, true]) {
+    if (await run(`document.getElementById('toggle-agents').parentElement.id === 'agent-sidebar-toggle-slot'`) !== collapsed) await click('toggle-agents');
+    await run(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    const clipped = await run(`Array.from(document.querySelectorAll('.workspace-header-actions > button')).filter(button => {
+     if (getComputedStyle(button).display === 'none') return false;
+     const rect = button.getBoundingClientRect();
+     const header = document.querySelector('.workspace-header').getBoundingClientRect();
+     const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+     return rect.width === 0 || rect.left < header.left || rect.right > header.right || rect.bottom > header.bottom || rect.right > innerWidth || !button.contains(hit);
+    }).map(button => button.id)`);
+    assert.deepEqual(clipped, [], `Clipped header controls at ${width}px, sidebar collapsed: ${collapsed}`);
+   }
+  }
+  await click('toggle-agents');
   await click('terminal-end-session');
   await wait(`!document.getElementById('agent-launch-overlay').classList.contains('hidden')`);
   await click('launch-claude');

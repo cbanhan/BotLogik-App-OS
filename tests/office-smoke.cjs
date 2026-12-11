@@ -307,12 +307,28 @@ app.whenReady().then(async () => {
   assert.equal(await run(`document.querySelector('.office-pin[data-agent-id="two"]').getAttribute('aria-pressed')`),'true');
   assert.equal(await run(`document.querySelector('.office-desk').dataset.agentId`),'two');
   await shot('office-compact-pinned.png');
+  // Office names are plain text, cancellable, and persisted with appearance preferences.
+  assert.equal(await run(`document.querySelector('[data-office-name]').textContent`),'The BotLogik Office');
+  await run(`document.querySelector('[data-edit-name]').click()`);
+  assert.equal(await run(`document.activeElement.id`),'office-name-input');
+  await run(`document.getElementById('office-name-input').value='Discard me';document.getElementById('office-name-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+  assert.equal(await run(`document.querySelector('[data-office-name]').textContent`),'The BotLogik Office');
+  assert.equal(await run(`document.activeElement.hasAttribute('data-edit-name')`),true);
+  await run(`document.querySelector('[data-edit-name]').click();document.getElementById('office-name-input').value='   ';document.querySelector('.office-name-form').requestSubmit()`);
+  assert.equal(await run(`document.querySelector('[data-office-name]').textContent`),'The BotLogik Office');
+  await run(`document.querySelector('[data-edit-name]').click();document.getElementById('office-name-input').value='  Research & <Studio>  ';document.querySelector('.office-name-form').requestSubmit()`);
+  assert.equal(await run(`document.querySelector('[data-office-name]').textContent`),'Research & <Studio>');
+  assert.equal(await run(`document.querySelector('[data-office-name]').children.length`),0);
+  assert.equal(await run(`JSON.parse(localStorage.getItem('botlogik.office.v1')).name`),'Research & <Studio>');
+  await run(`document.querySelector('[data-edit-name]').click();document.getElementById('office-name-input').value='Cancelled';document.querySelector('[data-cancel-name]').click()`);
+  assert.equal(await run(`document.querySelector('[data-office-name]').textContent`),'Research & <Studio>');
   // A real renderer reload must restore the room theme and agent appearance.
   await new Promise(resolve=>{win.webContents.once('did-finish-load',resolve);win.webContents.reload();});
   await wait(`document.querySelector('.agent-row[data-agent-id="one"]')`);
   await click('btn-office');
   await wait(`!document.getElementById('view-office').hidden`);
   assert.equal(await run(`document.getElementById('view-office').dataset.theme`),'plum');
+  assert.equal(await run(`document.querySelector('[data-office-name]').textContent`),'Research & <Studio>');
   assert.equal(await run(`document.querySelector('[data-compact]').checked`),true);
   assert.equal(await run(`document.querySelector('[data-sort]').value`),'name');
   assert.equal(await run(`document.querySelector('.office-pin[data-agent-id="two"]').getAttribute('aria-pressed')`),'true');

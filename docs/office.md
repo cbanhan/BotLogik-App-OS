@@ -6,6 +6,7 @@ Home remains the existing dashboard. Office is a view of real collaboration acti
 
 ## Use the office
 
+- Choose **Edit name** beside the Office title to name your room (up to 80 characters). **Save** or Enter applies the name; **Cancel** or Escape discards edits. Saving a blank name restores **The BotLogik Office**. The name is saved locally across app restarts.
 - Select **Office** in navigation to open the whole room. Its separate attention button counts collaboration tasks and main sessions needing approval, input, or error recovery. Click it or activate it with the keyboard to open **Needs attention** directly. Workspace **Tasks** focuses on that agent and its collaborators. Both controls return to the room even when List was previously selected. Search agents or filter to **Active agents** and **Needs attention**.
 - Click an agent's main character/desk to open its manual workspace. Click a helper to inspect its exact collaboration task.
 - Use **Tasks** on a desk to focus the room on that agent. **All tasks** clears that focus. At most three helpers are shown per desk; additional work remains accessible through task controls. Click a helper, request, recent-activity entry, or List row to inspect one task.

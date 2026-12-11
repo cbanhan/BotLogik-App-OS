@@ -4,7 +4,7 @@ import { agentName, taskActive, taskNeedsAttention, taskLabel, taskTitle, taskCh
 
 export function setupOffice({ state, agents, manualStatus = () => 'Idle', manualActivity = () => ({ status: 'idle' }), inspect, openWorkspace, onOpen, storage = localStorage }) {
   const host = document.createElement('section'); host.id = 'view-office'; host.className = 'office-view'; host.hidden = true; host.setAttribute('aria-label', 'Agent office');
-  host.innerHTML = `<div class="office-top"><div><p class="office-kicker">Your agents, together</p><h1>The BotLogik Office</h1><p class="office-subtitle">Independent minds. Shared work. A little room to see it happen.</p></div><div class="office-stats" role="status"></div></div>
+  host.innerHTML = `<div class="office-top"><div><p class="office-kicker">Your agents, together</p><div class="office-name-display"><h1 data-office-name></h1><button type="button" data-edit-name aria-label="Edit office name">Edit name</button></div><form class="office-name-form" hidden><label for="office-name-input">Office name</label><input id="office-name-input" type="text" maxlength="80" autocomplete="off" placeholder="The BotLogik Office" aria-describedby="office-name-help"><span id="office-name-help">Up to 80 characters. Leave blank to restore the default name.</span><div><button type="submit">Save</button><button type="button" data-cancel-name>Cancel</button></div></form><p class="office-subtitle">Independent minds. Shared work. A little room to see it happen.</p></div><div class="office-stats" role="status"></div></div>
     <div class="office-controls"><input type="search" aria-label="Find an agent in the office" placeholder="Find an agent…"><select data-filter aria-label="Filter office"><option value="all">All agents</option><option value="active">Active agents</option><option value="attention">Needs attention</option></select><select data-sort aria-label="Sort office agents"><option value="default">Default order</option><option value="activity">Activity first</option><option value="name">Name</option></select><label><input type="checkbox" data-compact> Compact desks</label><button data-mode="office" aria-pressed="true">Office</button><button data-mode="list" aria-pressed="false">List</button><label><input type="checkbox" data-motion> Animate</label><button data-inbox>All tasks</button><button data-follow hidden>Stop following</button></div>
     <div class="office-themes" role="group" aria-label="Office room theme"><span>Room theme</span></div>
     <p class="office-scope" hidden><span data-scope></span> <button type="button" data-clear-scope>Show all agents</button></p>
@@ -16,10 +16,13 @@ export function setupOffice({ state, agents, manualStatus = () => 'Idle', manual
   const room = $('.office-room'), desks = $('.office-desks'), list = $('.office-task-list');
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   const themes = [['forest', 'Forest'], ['midnight', 'Midnight'], ['plum', 'Plum'], ['amber', 'Amber'], ['graphite', 'Graphite']];
-  let prefs = { mode: 'office', animate: true, appearances: {}, theme: 'forest', compact: false, sort: 'default', pinnedAgents: [] };
+  const defaultName = 'The BotLogik Office';
+  const normalizeName = value => typeof value === 'string' ? value.trim().slice(0, 80) || defaultName : defaultName;
+  let prefs = { name: defaultName, mode: 'office', animate: true, appearances: {}, theme: 'forest', compact: false, sort: 'default', pinnedAgents: [] };
   try { const saved = JSON.parse(storage.getItem('botlogik.office.v1') || '{}'); prefs = { ...prefs, ...saved, appearances: saved.appearances || {} }; } catch {}
   if (!['office','list'].includes(prefs.mode)) prefs.mode = 'office';
   if (!themes.some(([id]) => id === prefs.theme)) prefs.theme = 'forest';
+  prefs.name = normalizeName(prefs.name);
   prefs.compact = prefs.compact === true;
   if (!['default', 'activity', 'name'].includes(prefs.sort)) prefs.sort = 'default';
   if (!Array.isArray(prefs.pinnedAgents)) prefs.pinnedAgents = [];
@@ -29,6 +32,26 @@ export function setupOffice({ state, agents, manualStatus = () => 'Idle', manual
   const motions = new Set();
   const save = () => { try { storage.setItem('botlogik.office.v1', JSON.stringify(prefs)); } catch {} };
   function node(tag, text, parent, className = '') { const el = document.createElement(tag); el.textContent = text; el.className = className; parent.append(el); return el; }
+  const nameDisplay = $('.office-name-display'), nameForm = $('.office-name-form'), nameInput = $('#office-name-input');
+  $('[data-office-name]').textContent = prefs.name;
+  function closeNameEditor() {
+    nameForm.hidden = true; nameDisplay.hidden = false;
+    $('[data-edit-name]').focus({ preventScroll: true });
+  }
+  $('[data-edit-name]').onclick = () => {
+    nameInput.value = prefs.name;
+    nameDisplay.hidden = true; nameForm.hidden = false;
+    nameInput.focus({ preventScroll: true }); nameInput.select();
+  };
+  nameForm.onsubmit = event => {
+    event.preventDefault(); prefs.name = normalizeName(nameInput.value); save();
+    $('[data-office-name]').textContent = prefs.name;
+    closeNameEditor();
+  };
+  $('[data-cancel-name]').onclick = closeNameEditor;
+  nameForm.onkeydown = event => {
+    if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); event.stopPropagation(); closeNameEditor(); }
+  };
   function applyTheme() {
     host.dataset.theme = prefs.theme;
     for (const button of host.querySelectorAll('[data-room-theme]')) button.setAttribute('aria-pressed', String(button.dataset.roomTheme === prefs.theme));
